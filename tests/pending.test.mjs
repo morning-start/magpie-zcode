@@ -119,6 +119,34 @@ test("a gift-only account whose only plan starts later gets a card, not 'ended o
   expect(u).toEqual({ signIn: "kept", plan: "ZCode Trust Build", windows: [{ name: PENDING, used: 0, aside: true, display: `ZCode Trust Build · ${local(later)}` }] })
 })
 
+// A claimed plan whose allowance has not taken effect yet (1024: claimed at
+// 21:19, effective 23:00): status is active and starts_at has passed, so a
+// plan-level check calls it live — but billing/balance has no bucket until
+// the effective time, and the card said nothing at all (a user's "查额度还是
+// 0"). Pending by entitlement, and not routed to before the allowance exists
+// (Gitee iJetLi/deepseek-harness-codearts, zcode-upstream.ts's pendingPlansOf
+// and provider-credits.ts's separate pending package).
+const effective = now + 3600
+const claimed = { plan_id: "zcode-v3-start-plan-1024", user_plan_id: "up5", name: "ZCode 1024 Dev Day", status: "active", starts_at: now - 7200, ends_at: now + 86400,
+  entitlements: [{ entitlement_id: "e5", period: "one_time", unit_type: "token", grant_units: 500_000_000, effective_at: effective }] }
+
+test("a claimed plan whose allowance is still to come is named with its effective time, and serves nothing yet", async () => {
+  zcode({ plans: [claimed], balances: [] })
+  const auth = startAuth()
+  const u = await usage(auth)
+  expect(u).toEqual({ signIn: "kept", plan: "ZCode 1024 Dev Day", windows: [{ name: PENDING, used: 0, aside: true, display: `ZCode 1024 Dev Day · effective ${local(effective)}` }] })
+  // nothing routes to it before the allowance exists
+  expect((await _internal.plansOf(JSON.parse(auth.refresh))).gift).toBeNull()
+})
+
+test("once the allowance's effective time has come, the plan is live", async () => {
+  const arrived = { ...claimed, entitlements: [{ ...claimed.entitlements[0], effective_at: now - 60 }] }
+  zcode({ plans: [arrived], balances: [bucket("up5", 900)] })
+  const u = await usage(startAuth())
+  expect(u.windows.map((w) => w.name)).toEqual(["GLM-5.1"])
+  expect(u.windows[0].display).toBe("100 / 1000")
+})
+
 test("several coming plans are each named, the soonest first; an expired one with a later start is not", async () => {
   const far = { ...next("active"), user_plan_id: "up3", name: "ZCode 1024 Dev Day", starts_at: later + 86400 }
   const gone = { ...next("expired"), user_plan_id: "up4", name: "Old Grant" }

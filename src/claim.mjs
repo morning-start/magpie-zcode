@@ -13,12 +13,13 @@
 // 隐藏 Webview 的做法同一条路。解不出（没有浏览器 / 无感要人工 / 超时）才退回
 // captcha 结果，让用户去 ZCode App 手动领。
 
-import { ZCODE, APP_VERSION, UA, platform, first, keyDevice, uuid, STATUS_TEXT, jwtExpired, EXPIRED, sleep } from "./zcode.mjs"
+import { ZCODE, APP_VERSION, UA, platform, first, keyDevice, uuid, logIdOf, STATUS_TEXT, jwtExpired, EXPIRED, sleep } from "./zcode.mjs"
 import { call, retryAfterMs } from "./zai-call.mjs"
 import { clientConfigs } from "./catalog.mjs"
 import { routes } from "./plan.mjs"
 import { captchaOf, solveCaptchaSerially } from "./captcha.mjs"
 import { clientHeaders, clientLanguage, clientTimezone, osCategory, osVersion } from "./client-headers.mjs"
+import { EDGE_PAGE, START_EDGE } from "./start.mjs"
 
 // CLAIM_HINT is the claim line's name: a fixed sentence, so magpie
 // translates it with the interface's own language (the plan's name and
@@ -75,6 +76,18 @@ const CAPTCHA = 3007
 // 动作）。3007 与它方向相反：3007 换个新 param 就能过，3012 再发只会更糟。
 const UNUSUAL_ACTIVITY = 3012
 const UNUSUAL_ACTIVITY_CLAIM = "ZCode's risk control blocked this account for unusual activity (code 3012); the cooldown starts at 30 minutes and asking again raises it to 24 hours or a block, so don't retry one after another"
+// RISK_WORDS is the same refusal in words, for a reply that carries no code:
+// a gateway that rewrites the body, or ZCode answering with its own page.
+// The phrase alone is the judgement — a bare "3012" also turns up in
+// "retry after 3012 ms" and in plan ids, and calling a rate limit "risk
+// control, do not retry" sends the user the opposite way.
+const RISK_WORDS = /unusual\s+activity/i
+// HTML_PAGE is what a CDN's answer to a POST looks like: the claim was
+// posted and the reply is not the API's. It is never the account's: ZCode's
+// edge blocks an address this way, and reading it as risk control would
+// skip the plans this account can still claim (see EDGE_HTML).
+const HTML_PAGE = /^\s*(?:<!doctype|<html)/i
+const EDGE_HTML = "the provider's network edge answered an HTML page instead of the claim's reply"
 // NOT_ELIGIBLE is /billing/claim's body code for a plan the account is not
 // offered at that moment: HTTP 400 {"code":1004,…}. A stale APP_VERSION
 // answers it for every account at once (11-04: six accounts all answered
@@ -115,16 +128,24 @@ const EVENT_TIMEOUT_MS = 10_000
 const CLAIM_FAILURE = {
   1001: "the plan no longer exists",
   1002: "the event has ended or the plan isn't claimable yet",
-  1004: "this account isn't eligible for the plan",
+  1004: "this plan isn't offered right now",
   1005: "today's claim quota is used up",
   3001: "the claim's parameters were wrong",
   3007: "the security check failed",
   [401]: "sign in again before claiming",
 }
+// NOT_ELIGIBLE_WHY is 1004 with the one detail the code hides: ZCode answers
+// it both for a plan this account isn't offered and for a client version it
+// won't serve (the app's own words are "the account or the client version
+// doesn't meet the conditions"). Naming the version asked as is what tells
+// the two apart after a campaign moves its gate — on 11-04 every account
+// answered 1004 under 3.16.3, and four of them claimed under 3.17.2 with
+// nothing else changed (#678).
+const NOT_ELIGIBLE_WHY = `this plan isn't offered right now; ZCode answers 1004 also when it refuses the client version it was asked as (this plugin asked as ZCode ${APP_VERSION})`
 // claimWhy says a failed claim as the code means it, and keeps the server's
 // own wording beside it when it adds anything (a localized message, a detail).
 function claimWhy(code, msg, status) {
-  const base = CLAIM_FAILURE[code] ?? (msg || "error")
+  const base = code === NOT_ELIGIBLE ? NOT_ELIGIBLE_WHY : CLAIM_FAILURE[code] ?? (msg || "error")
   const said = msg && msg !== base ? `${base}: ${msg}` : base
   return Number.isFinite(code) ? `${said} (HTTP ${status}, code ${code})` : `${said} (HTTP ${status})`
 }
@@ -274,17 +295,50 @@ function grantItems(p) {
     const name = String(e.show_name ?? e.showName ?? "").trim()
     if (!name) continue
     const units = Number(e.grant_units ?? e.grantUnits)
-    out.push({ name, units: Number.isFinite(units) ? units : 0, period: String(e.period ?? "one_time").trim() })
+    const at = Number(e.effective_at ?? e.effectiveAt)
+    out.push({
+      name,
+      units: Number.isFinite(units) ? units : 0,
+      period: String(e.period ?? "one_time").trim(),
+      // when the allowance starts being spendable; already-spent grants
+      // carry one in the past and it is not shown
+      ...(Number.isFinite(at) && at > 0 ? { effectiveAt: at } : {}),
+    })
   }
   return out
 }
-// grantText says a plan's first grant in one line: "GLM-5.3, 500M tokens,
-// one-time". Empty when the plan names none.
+// grantText says what a plan gives in one line. A single grant reads as it
+// always has ("GLM-5.3, 500M tokens, one-time"). Several are one plan's
+// models — 1024's 300M Flash plus 200M GLM-5.3 is the "500M tokens" the app
+// shows — and naming only the first would report a third of what was
+// claimed (the reference's sumMarketingGrantUnits: never mix units, never
+// report one bucket of a plan).
 function grantText(p) {
-  const g = grantItems(p)[0]
-  if (!g) return ""
-  const amount = fmtTokens(g.units)
-  return [g.name, amount ? `${amount} tokens` : "", PERIOD[g.period] ?? g.period].filter(Boolean).join(", ")
+  const gs = grantItems(p)
+  if (!gs.length) return ""
+  const period = PERIOD[gs[0].period] ?? gs[0].period
+  const amount = (g) => (g.units > 0 ? `${fmtTokens(g.units)} tokens` : "")
+  if (gs.length === 1) return [gs[0].name, amount(gs[0]), period].filter(Boolean).join(", ")
+  const total = gs.reduce((n, g) => n + Math.max(0, g.units), 0)
+  const each = gs.map((g) => [g.name, g.units > 0 ? fmtTokens(g.units) : ""].filter(Boolean).join(" ")).join(" + ")
+  return [`${each}${total > 0 ? ` = ${fmtTokens(total)} tokens` : ""}`, period].filter(Boolean).join(", ")
+}
+// effectiveOf is when a claimed plan's allowance becomes spendable: its
+// earliest entitlement's effective_at still to come, as ISO. A claim made at
+// 21:19 for a plan that takes effect at 23:00 leaves billing/balance empty
+// for almost two hours; saying when the allowance lands is what keeps
+// "claimed" from reading as "claimed nothing" (ZCode's own popup says "将于
+// … 生效", and the same plans showed up as a user's "查额度还是 0").
+// "" when nothing is still to come.
+function effectiveOf(p) {
+  const now = Math.trunc(Date.now() / 1000)
+  let at = 0
+  for (const g of grantItems(p)) {
+    const t = Number(g.effectiveAt)
+    if (!Number.isFinite(t) || t <= now) continue
+    if (!at || t < at) at = t
+  }
+  return at ? new Date(at * 1000).toISOString() : ""
 }
 // claimOne asks /billing/claim for one plan and says what its body says:
 // "claimed" (code 0), "done" (code 1003, claimed before), "captcha" (the
@@ -333,18 +387,32 @@ async function claimOne(s, planID, proof = null) {
   } catch {}
   const code = env && typeof env === "object" && env.code != null && String(env.code).trim() !== "" ? Number(env.code) : NaN
   const msg = typeof env?.msg === "string" ? env.msg : ""
+  // the one thing upstream support can look a 3012 up by: the body's logid,
+  // else the reply's x-request-id (an edge page has only the header)
+  const logId = logIdOf(env, res.headers)
   // a rate limit is no claim: it is said as one, and carries how long to wait
   if (res.status === 429 || code === RATE_LIMITED) return { outcome: "failed", why: `${msg || STATUS_TEXT[429]} (HTTP ${res.status}${Number.isFinite(code) ? `, code ${code}` : ""})`, rate: retryAfterMs(res) }
   if (code === CAPTCHA || CAPTCHA_WORDS.test(msg)) return { outcome: "captcha", why: msg || CLAIM_FAILURE[CAPTCHA] }
   // 3012 不是这一个 plan 的失败，是账号被风控：文案说清冷却与「别连续重试」，
   // 并打上 blocked 让 claimDaily 短路（见 UNUSUAL_ACTIVITY）。放在 3007 之后、
   // 1003 之前，与上游 toClaimOutcome 的分支顺序一致。
-  if (code === UNUSUAL_ACTIVITY) return { outcome: "failed", why: UNUSUAL_ACTIVITY_CLAIM, blocked: true }
+  //
+  // 有码时只信码（"quota 3012 exceeded" 是 1005，"plan-3012" 是 1001）；无码时
+  // 才看正文里的风控短语，且 HTML 页豁免 —— 边缘/CDN 用同一个短语挡地址，把它
+  // 当账号风控会跳过本账号还能领的 plan，用户该做的"稍后再试"也变成"别重试"。
+  const html = HTML_PAGE.test(text)
+  const risk = code === UNUSUAL_ACTIVITY || (!Number.isFinite(code) && !html && RISK_WORDS.test(text))
+  if (risk) return { outcome: "failed", why: `${UNUSUAL_ACTIVITY_CLAIM}${logId ? ` (logid ${logId})` : ""}`, blocked: true }
   if (code === CLAIMED_ALREADY) return { outcome: "done" }
   if (code === QUOTA_EXHAUSTED) return { outcome: "ineligible", why: msg || CLAIM_FAILURE[QUOTA_EXHAUSTED], until: endsAt(env) }
-  if (code === NOT_ELIGIBLE) return { outcome: "ineligible", why: msg || CLAIM_FAILURE[NOT_ELIGIBLE] }
+  if (code === NOT_ELIGIBLE) return { outcome: "ineligible", why: `${NOT_ELIGIBLE_WHY}${msg ? `: ${msg}` : ""}` }
   if (code === 0 && res.ok) return { outcome: "claimed", startsAt: planTime(env, "starts_at"), endsAt: planTime(env, "ends_at") }
-  if (!Number.isFinite(code)) return { outcome: "failed", why: `HTTP ${res.status}, unreadable reply ${String(text ?? "").trim().slice(0, 120) || "(empty)"}` }
+  if (!Number.isFinite(code)) {
+    // an HTML answer is the edge's, and its text is markup: never show it as
+    // a claim's reason (the reference's "用户看到一坨 CSS" defect)
+    if (html) return { outcome: "failed", why: `${EDGE_HTML}${EDGE_PAGE.test(text) ? ` — ${START_EDGE}` : ""} (HTTP ${res.status}${logId ? `, logid ${logId}` : ""})` }
+    return { outcome: "failed", why: `HTTP ${res.status}, unreadable reply ${String(text ?? "").trim().slice(0, 120) || "(empty)"}` }
+  }
   return { outcome: "failed", why: claimWhy(code, msg, res.status) }
 }
 
@@ -773,6 +841,9 @@ async function claimDaily(s) {
         }
       }
       const one = { name: p.name, grant: grantText(p), ...(await claimOne(s, p.plan_id, proof)) }
+      // a plan whose allowance lands later (ZCode's "将于 … 生效"): the claim
+      // is real, billing/balance is empty until then, and the message says when
+      if (one.outcome === "claimed") one.effectiveAt = effectiveOf(p)
       got.push(one)
       // the campaign's receipt, for a plan that was claimed or had been —
       // never for one that failed (confirmPlan)
@@ -801,7 +872,7 @@ async function claimDaily(s) {
   // what the claim was worth and when it runs: the plan's grant from the
   // preview (grantText) and the claim's own data.plan.starts_at/ends_at
   // (planTime), as zac_3's ClaimOutcome shows them in its result
-  const cover = (g) => [g.grant, g.startsAt ? `from ${g.startsAt}` : "", g.endsAt ? `to ${g.endsAt}` : ""].filter(Boolean).join("; ")
+  const cover = (g) => [g.grant, g.startsAt ? `from ${g.startsAt}` : "", g.endsAt ? `to ${g.endsAt}` : "", g.effectiveAt ? `effective ${g.effectiveAt}` : ""].filter(Boolean).join("; ")
   const said = [
     claimed.length ? `claimed ${claimed.map((g) => (cover(g) ? `${g.name} (${cover(g)})` : g.name)).join(", ")}` : "",
     ...got.filter((g) => g.outcome === "captcha").map((g) => `${g.name}: ${g.why ?? CAPTCHA_CLAIM}`),

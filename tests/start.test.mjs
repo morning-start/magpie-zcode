@@ -550,7 +550,7 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
   answer = () => new Response('{ "code": 3012, "msg": "request has been blocked due to unusual activity.", "logid": "202610241036161d8571a39683011267ff" }', { status: 405, headers: { "content-type": "application/json" } })
   let r = await ask(start("zai"))
   expect(r.status).toBe(405)
-  expect(JSON.parse(r.text)).toEqual({ type: "error", error: { type: "permission_error", message: "request has been blocked due to unusual activity. (405, code 3012) — " + START_RESTRICTED } })
+  expect(JSON.parse(r.text)).toEqual({ type: "error", error: { type: "permission_error", message: "request has been blocked due to unusual activity. (405, code 3012) — " + START_RESTRICTED + " (logid 202610241036161d8571a39683011267ff)" } })
   expect(r.text).not.toMatch(/network|IP\b|sends it as/)
   expect(r.signIn).toBe("kept")
   // a bare 405 is the same block
@@ -569,6 +569,12 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
   expect(r.status).toBe(405)
   expect(JSON.parse(r.text)).toEqual({ type: "error", error: { type: "permission_error", message: "405 Method Not Allowed — " + START_EDGE } })
   expect(r.text).not.toMatch(/request has been blocked/)
+  // an edge page carries no body logid: its x-request-id is the only thing
+  // upstream support can look up, so that one is named
+  _internal.edge.until = 0
+  answer = () => new Response("<html><title>405</title>blocked</html>", { status: 405, headers: { "content-type": "text/html", "x-request-id": "202610241036161d8571a39683011267ab" } })
+  r = await ask(start("zai"))
+  expect(JSON.parse(r.text).error.message).toMatch(/logid 202610241036161d8571a39683011267ab\)$/)
   _internal.edge.until = 0
   // any other refusal of the Start Plan goes on as it came
   answer = () => Response.json({ type: "error", error: { type: "overloaded_error", message: "busy" } }, { status: 529 })

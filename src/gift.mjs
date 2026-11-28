@@ -62,6 +62,10 @@ async function startPlan(jwt, device, coming = false) {
     const st = String(p?.status ?? "").trim().toLowerCase()
     const end = num(p?.ends_at)
     if (st !== "active" || (end > 0 && end <= now) || notStarted(p, now)) continue
+    // active and started, but its allowance is still to come and no bucket is
+    // spendable yet: nothing routes to it until then (1024: claimed 21:19,
+    // effective 23:00). A live bucket beside a future entry keeps it live.
+    if (effectiveAt(p, now) > 0 && !balances.some((x) => same(x, p) && !(num(x.expires_at) > 0 && num(x.expires_at) <= now))) continue
     any = true
     if (end > 0) ttl = Math.min(ttl, (end - now) * 1000)
     if (!name) name = String(p?.name ?? "").trim()
@@ -79,8 +83,11 @@ async function startPlan(jwt, device, coming = false) {
   }
   if (any) return { name: name || "Start Plan", models: [...ms], allModels: [...all.values()], ttl }
   if (!coming) return null
-  const next = plans.filter((p) => notStarted(p, now) && !(num(p?.ends_at) > 0 && num(p?.ends_at) <= now))
-    .sort((a, b) => startNum(a.starts_at) - startNum(b.starts_at))[0]
+  // a plan not started yet, or one claimed whose allowance is still to come
+  // (their resolveStartPlanBalanceAvailability counts both as entitled)
+  const served = (p) => (notStarted(p, now) ? startNum(p.starts_at) : effectiveAt(p, now))
+  const next = plans.filter((p) => served(p) > 0 && !(num(p?.ends_at) > 0 && num(p?.ends_at) <= now))
+    .sort((a, b) => served(a) - served(b))[0]
   return next ? { name: String(next.name ?? "").trim() || "Start Plan", models: [], allModels: [], ttl, coming: true } : null
 }
 // blocked remembers the models a gift said it has none left for: a key+jwt+
@@ -115,6 +122,24 @@ function notStarted(p, now) {
   const at = startNum(p?.starts_at)
   return at > now && String(p?.status ?? "").trim().toLowerCase() !== "expired"
 }
+// effectiveAt is when a plan's allowance becomes spendable: the earliest
+// entitlement's effective_at still to come (Unix seconds), 0 when nothing is
+// still to come. A plan can be active and already started with an empty
+// balances list for hours after a claim (1024: claimed 21:19, effective
+// 23:00), and neither status nor starts_at can see that — this can. An
+// entitlement with no grant_units is not an allowance and is skipped, as the
+// reference's pendingPlansOf does.
+function effectiveAt(p, now) {
+  let at = 0
+  for (const e of Array.isArray(p?.entitlements) ? p.entitlements : []) {
+    if (!e || typeof e !== "object") continue
+    const t = startNum(e.effective_at ?? e.effectiveAt)
+    if (t === undefined || t <= now) continue
+    if (startNum(e.grant_units ?? e.grantUnits) === undefined) continue
+    if (!at || t < at) at = t
+  }
+  return at
+}
 
 // PENDING is the card's line for a gift plan that has not started yet: a
 // fixed sentence, so magpie translates it; the plan's name and its start,
@@ -125,7 +150,15 @@ const localTime = (sec) => {
   const d = new Date(Math.trunc(sec) * 1000)
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 }
-const pendingLines = (g) => (g?.pending ?? []).map((p) => ({ name: PENDING, used: 0, aside: true, display: `${p.name} · ${localTime(p.start)}` }))
+const pendingLines = (g) => (g?.pending ?? []).map((p) => ({
+  name: PENDING,
+  used: 0,
+  aside: true,
+  // "not started" and "claimed, not in effect yet" are both a plan that
+  // serves nothing yet; only the display tells them apart, so the sentence
+  // stays one translatable string and the time says which it is
+  display: `${p.name} · ${p.effective ? "effective " : ""}${localTime(p.start)}`,
+}))
 // giftOf reads the balance and returns the gift's card fields: its plans and
 // windows. Several plans can be active at once, so every live plan's buckets
 // show, each keeping its own models and end; the plan and end put on the
@@ -157,17 +190,33 @@ async function giftOf(s) {
       return keep
     })
 
-  // a plan not started yet is named with its start, soonest first; its
-  // buckets, if the balance lists any, wait for it
-  const pending = plans.filter((p) => notStarted(p, now))
-    .map((p) => ({ name: first(str(p.name), "Start Plan"), start: startNum(p.starts_at) }))
+  // a plan that serves nothing yet is named with the time it starts serving:
+  // a plan not started yet by its starts_at, and a claimed plan whose
+  // allowance is still to come by its effective_at (1024: claimed at 21:19,
+  // effective 23:00, balances empty in between). Soonest first.
+  const liveBucket = (p) => balances.some((x) => same(x, p) && !(startNum(x.expires_at) > 0 && startNum(x.expires_at) <= now))
+  const notServing = plans.filter((p) => {
+    const status = p.status.trim().toLowerCase()
+    const end = startNum(p.ends_at)
+    if (end > 0 && end <= now) return false
+    // a plan whose start is still to come is pending whatever status the
+    // server puts on it (which one a not-started plan carries is not known)
+    if (notStarted(p, now)) return true
+    if (status !== "active") return false
+    return effectiveAt(p, now) > 0 && !liveBucket(p)
+  })
+  const pending = notServing
+    .map((p) => {
+      const started = !notStarted(p, now)
+      return { name: first(str(p.name), "Start Plan"), start: started ? effectiveAt(p, now) : startNum(p.starts_at), effective: started }
+    })
     .sort((a, b) => a.start - b.start)
 
   // every live plan counts as the gift: no plan-name filter decides it,
   // the balance says what the session can spend
   let active = null
   for (const p of plans) {
-    if (p.status.trim().toLowerCase() !== "active" || notStarted(p, now)) continue
+    if (p.status.trim().toLowerCase() !== "active" || notServing.includes(p)) continue
     const end = startNum(p.ends_at)
     if (end > 0 && end <= now) continue
     if (active && !(end > 0 && (!startNum(active.end) || end < startNum(active.end)))) continue
@@ -178,7 +227,7 @@ async function giftOf(s) {
   const out = { plan: active?.name ?? pending[0].name, windows: [], live: !!active, pending }
   if (active?.until) Object.assign(out, { until: active.until, renew: "off" })
   const live = plans.filter((p) => {
-    if (p.status.trim().toLowerCase() !== "active" || notStarted(p, now)) return false
+    if (p.status.trim().toLowerCase() !== "active" || notServing.includes(p)) return false
     const end = startNum(p.ends_at)
     return !(end > 0 && end <= now)
   })

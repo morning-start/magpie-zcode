@@ -6,7 +6,7 @@
 // ToolSearchTool 改回 ToolSearch。
 
 import { release, arch } from "node:os"
-import { ZCODE, APP_VERSION, UA, platform, uuid, uuidOf, first, STATUS_TEXT, UUID } from "./zcode.mjs"
+import { ZCODE, APP_VERSION, UA, platform, uuid, uuidOf, first, logIdOf, STATUS_TEXT, UUID } from "./zcode.mjs"
 import PROMPT from "./prompt.mjs"
 
 // ---- the Start Plan's requests ----------------------------------------------------
@@ -70,18 +70,25 @@ function edgeHeldAnswer() {
 function startBlocked(res, text) {
   const page = EDGE_PAGE.test(text)
   let said = ""
+  let logId = ""
   if (!page) {
     try {
       const v = JSON.parse(text)
       said = first(v?.error?.message, typeof v?.error === "string" ? v.error : "", v?.message, v?.msg)
+      logId = logIdOf(v, res.headers)
       const code = v?.code ?? v?.error?.code
       if (said && code != null && !String(said).includes(String(code))) said = `${said} (${res.status}, code ${code})`
     } catch {}
   }
+  // an edge page has no body logid, and its x-request-id is the only thing
+  // upstream support can look up
+  if (!logId) logId = logIdOf(null, res.headers)
   said ||= `${res.status} ${STATUS_TEXT[res.status] ?? res.statusText}`.trim()
   const h = new Headers(res.headers)
   h.set("content-type", "application/json")
-  const error = { type: "permission_error", message: `${said} — ${page ? START_EDGE : START_RESTRICTED}` }
+  // The log id goes with a 3012 and nowhere else: the other refusals say
+  // their own reason already (#343, plugins#348).
+  const error = { type: "permission_error", message: `${said} — ${page ? START_EDGE : START_RESTRICTED}${logId ? ` (logid ${logId})` : ""}` }
   return new Response(JSON.stringify({ type: "error", error }), { status: res.status, statusText: res.statusText, headers: h })
 }
 

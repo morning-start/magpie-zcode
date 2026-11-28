@@ -696,3 +696,115 @@ test('活跃上报失败且读不到 plan：inactive 文案里要交代上报失
   assert.match(out.message, /activity report/)
   assert.match(out.message, /app_launch/)
 })
+
+// ---- 故障可观测性与额度表述（2026-11-28）--------------------------------------
+//
+// 依据是同一个上游的 DSH 插件（Gitee iJetLi/deepseek-harness-codearts）：
+//   src/zcode-diagnostics.ts 的 extractZcodeLogId / isZcodeUnusualActivityCode，
+//   src/zcode-auth.ts 的 toClaimOutcome（2171 起）、isClaimUnusualActivity（2352），
+//   src/zcode-upstream.ts 的 claimZcodePlan / sumMarketingGrantUnits，
+//   src/zcode-upstream.ts 的 pendingPlansOf（effective_at），笔记 L2121 / L2312 /
+//   L2380 / L2498。只对齐语义：outcome 词表不变。
+test('3012 的文案带上 logid（上游排障的唯一凭据），且仍然短路', async () => {
+  const calls = upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1'), plan('p2')] }),
+    '/api/v1/zcode-plan/billing/claim': () =>
+      new Response(JSON.stringify({ code: 3012, msg: 'request has been blocked due to unusual activity.', logid: '202610241036161d8571a39683011267ff' }), { status: 405, headers: { 'content-type': 'application/json' } }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.deepEqual(claims(calls), ['p1'])
+  assert.match(out.message, /logid 202610241036161d8571a39683011267ff/)
+})
+
+test('没有业务码时看正文的风控短语；HTML 边缘页不算账号风控', async () => {
+  // 无码，短语就是判据
+  let calls = upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1'), plan('p2')] }),
+    '/api/v1/zcode-plan/billing/claim': () =>
+      new Response(JSON.stringify({ msg: 'request has been blocked due to unusual activity.' }), { status: 405, headers: { 'content-type': 'application/json' } }),
+  })
+  let out = await claimDaily(account)
+  assert.deepEqual(claims(calls), ['p1'])
+  assert.match(out.message, /risk control/)
+
+  // 边缘/CDN 用同一句话挡地址：那是网络的，不是账号的 —— 每个 plan 都试，
+  // 页面标记绝不倒给用户，给出的动作是「稍后再试」而不是「别重试」
+  calls = upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1'), plan('p2')] }),
+    '/api/v1/zcode-plan/billing/claim': () =>
+      new Response('<html><title>405</title>request has been blocked due to unusual activity.</html>', { status: 405, headers: { 'content-type': 'text/html' } }),
+  })
+  out = await claimDaily(account)
+  assert.deepEqual(claims(calls), ['p1', 'p2'])
+  assert.doesNotMatch(out.message, /risk control/)
+  assert.doesNotMatch(out.message, /<html|doctype/i)
+  assert.match(out.message, /HTML page/)
+})
+
+test('风控短语要成句：不能把 "retry after 3012 ms" 当风控', async () => {
+  const calls = upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1'), plan('p2')] }),
+    '/api/v1/zcode-plan/billing/claim': () => new Response('Too many requests, retry after 3012 ms', { status: 429 }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.deepEqual(claims(calls), ['p1', 'p2'])
+  assert.doesNotMatch(out.message, /risk control/)
+})
+
+test('1004 的文案说出「也可能是客户端版本」，并报出我们发的是哪个版本', async () => {
+  upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1')] }),
+    '/api/v1/zcode-plan/billing/claim': () => refusal(1004, 'no permission', 400),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'ineligible')
+  assert.match(out.message, /client version/)
+  assert.match(out.message, /ZCode \d+\.\d+\.\d+/)
+  assert.match(out.message, /no permission/)
+})
+
+test('一个 plan 的多个 entitlement 要合计：1024 的 3 亿 + 2 亿 = 5 亿', async () => {
+  const gift = {
+    plan_id: 'p1',
+    name: 'ZCode 1024 Dev Day',
+    entitlements: [
+      { meter: 'model_usage', unit_type: 'token', show_name: 'GLM-5.3-Flash', grant_units: 300_000_000, period: 'one_time' },
+      { meter: 'model_usage', unit_type: 'token', show_name: 'GLM-5.3', grant_units: 200_000_000, period: 'one_time' },
+    ],
+  }
+  upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [gift] }),
+    '/api/v1/zcode-plan/billing/claim': () => ok({ plan: {} }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'claimed')
+  assert.match(out.message, /GLM-5\.3-Flash 300M \+ GLM-5\.3 200M = 500M tokens/)
+})
+
+test('领取已到、额度还没到生效时刻：文案写出 effective 时刻', async () => {
+  const at = nowSeconds + 3600
+  const gift = {
+    plan_id: 'p1',
+    name: 'ZCode 1024 Dev Day',
+    entitlements: [
+      { meter: 'model_usage', unit_type: 'token', show_name: 'GLM-5.3', grant_units: 500_000_000, period: 'one_time', effective_at: at },
+    ],
+  }
+  upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [gift] }),
+    '/api/v1/zcode-plan/billing/claim': () => ok({ plan: {} }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'claimed')
+  assert.ok(out.message.includes(`effective ${new Date(at * 1000).toISOString()}`), out.message)
+})
