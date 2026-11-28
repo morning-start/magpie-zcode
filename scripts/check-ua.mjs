@@ -16,7 +16,7 @@
 //   ② 打上游的请求要显式带 UA（不显式 = 透传宿主 UA）。
 //
 // 查不到的：UA 在运行期才拼出来、或从配置读的，静态扫描看不见 —— 那部分留给
-// CHECKLIST.md 的 A 表。
+// 人工评审（AGENTS.md 的约定 2）。
 
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join, resolve, relative } from "node:path"

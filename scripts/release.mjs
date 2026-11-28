@@ -85,7 +85,7 @@ const npmAlready = ALSO_NPM && npmHasVersion(npmName, version)
 
 const changelogPath = join(ROOT, "CHANGELOG.md")
 if (!existsSync(changelogPath)) {
-  bad("没有 CHANGELOG.md —— 用户感知不到这一版改了什么（UPDATING.md 第 0 步）")
+  bad("没有 CHANGELOG.md —— 用户感知不到这一版改了什么（先写更新内容再发版）")
 }
 
 /** 从 CHANGELOG 里抽出某个版本那一节（到下一个 ## 为止） */
@@ -434,7 +434,7 @@ console.log(`     # 200 且 "draft": false`)
 console.log()
 console.log(
   C.dim(
-    "没过这五条，不要说「已发布」。detail: https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md\n",
+    "没过这五条，不要说「已发布」。发布步骤见 MAINTENANCE.md\n",
   ),
 )
 

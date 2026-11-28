@@ -80,8 +80,8 @@ ZCode 的领取被阿里云验证码守着。插件照 ZCode 客户端自己的�
 # 从仓库源码（推荐，跟随 main）
 magpie plugin add github:morning-start/magpie-zcode
 
-# 指定版本：要等仓库把 v* tag 推上去（目前还没有，见维护台账的发布门）
-# magpie plugin add github:morning-start/magpie-zcode#v0.2.1
+# 钉住某一版（tag 已推）
+# magpie plugin add github:morning-start/magpie-zcode#v0.2.2
 ```
 
 装完确认：
@@ -124,7 +124,7 @@ magpie plugin list
 
 ---
 
-> 更新记录：[CHANGELOG.md](./CHANGELOG.md)
+> 实现细节：[docs/internals.md](./docs/internals.md) · 更新记录：[CHANGELOG.md](./CHANGELOG.md)
 
 ## 许可
 

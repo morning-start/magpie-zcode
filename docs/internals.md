@@ -54,6 +54,27 @@ Claude Code 的 `ToolSearch` 会以 `ToolSearchTool` 发出去（否则计划端
 
 所有时间都转成 ISO；`aside` 的窗口不给 `amount`/`limit`（否则会算出「永远剩余 100%」的假占比）。
 
+## magpie 契约要点（写错不报错）
+
+这四条是插件与宿主之间的约定，写错时**不会报错**，只会让卡片、路由或换号行为变得莫名其妙。
+完整字段表以 magpie 官方文档为准；这里只记这个插件踩过或依赖的部分。
+
+- **错误状态码**：`401` 是可重试的「登录失效」⇒ 宿主会把**每个账号**都标一遍，只用于真的
+  登录失效；模型不可用用 **403 / 404**；超时 → 504（可退避）；上游暂不可用 → 503；
+  额度用尽 → 402 / 429。`message` 必须写清原因（「服务异常」等于什么都没说）。
+- **额度窗口**：`usage.used` 是必填的有限数字，也是路由排序输入；`aside: true` 的窗口只上
+  卡片、**不参与路由**，全部窗口都 aside 等于把账号从路由里摘掉；`resetsAt` / `runsOutAt`
+  必须是 ISO，厂商原样时间解析失败会让整条窗口被丢掉；要文字窗口必须显式 `textOnly: true`。
+- **`auth.checkin`**：`outcome` 是 `claimed | done | ineligible | inactive | captcha | failed`；
+  `credit` 是积分语义（ZCode 发的是 token，所以只写进 `message`，不塞 `credit`）；
+  `until` 是「这个答案站到什么时候」，不是「最早何时再问」；`captcha` 的意思是「让用户去
+  官方 App 手动领」。
+- **模型条目**：`capabilities.input.image` 必须写成布尔值 —— 省略等于「厂商未表态」，magpie
+  会拿同名模型在别家的记录投票补，于是 text-only 模型被当成能收图；`free: true` 只给厂商
+  自己声明免费的模型，`rate: 0` 的意思是「没给倍率」，不是免费。
+- **请求本身**：插件不要读流（把 `Response` 原样交回）；`authorize()` 立刻返回，网络请求在
+  `auth.loader` 里做；出站 `fetch` 显式带官方客户端 UA（`npm run check:ua` 会卡）。
+
 ## 登录方式
 
 - **ZCode: Z.ai GLM Coding Plan** / **ZCode: BigModel (智谱) GLM Coding Plan**
@@ -146,7 +167,8 @@ ZCode 的模型表在它自己的 provider 配置里，插件读 revision 更新
   `balances: []`，而 plan 已经是 `status: active`、`starts_at` 也过了 —— 只看 plan 层会把它
   当「在线但没额度」。按 `entitlements[].effective_at` 判 pending：卡片上一行
   `effective <时间>`（`aside`，不计入额度、不参与路由），领取文案也写 `effective …`。
-- claim 的错误码有稳定文案（1001 计划不存在 / 1002 活动结束或暂不可领 / 1004 不符合条件 /
+- claim 的错误码有稳定文案（1001 计划不存在 / 1002 活动结束或暂不可领 /
+  1004 此刻不给这个 plan（**也**可能是 ZCode 拒了客户端版本，文案报出实际发的版本号）/
   1005 今日名额用完 / 3001 参数错 / 3007 验证码 / 401 要重登），1005 的
   `data.plan.ends_at` 作为最早的下次询问时间；上游的 `msg` 有内容时缀在后面。
 - 领取成功的 `message` 带出「领到了什么」：plan 名、preview 的 `entitlements` 里的
@@ -198,7 +220,8 @@ ZCode 的模型表在它自己的 provider 配置里，插件读 revision 更新
 | [`src/browser-login.mjs`](../src/browser-login.mjs) | 一次性 Chromium + CDP 取 Cookie（OAuth 登录、验证码都用它） |
 
 `src/` 里其余模块（`http.mjs`、`quota.mjs`、`store.mjs`、`usage-cache.mjs`、`models.mjs` 等）
-是 magpie 插件模板带的通用层，本插件没用到，但它们的测试仍在跑。
+是 magpie 插件模板带的通用层，本插件没用到（属待清理项）；本插件真正依赖的只有上表那些，
+以及 `quota.mjs` 的窗口校验。
 
 ## 开发
 
@@ -208,6 +231,7 @@ node scripts/check.mjs           # 交付门：身份、图标、错误码、UA�
 node scripts/check-docs.mjs      # 文档时新性：版本号、台账数字、断链
 node scripts/check-error-codes.mjs .   # 只查错误出口
 node scripts/check-ua.mjs .      # 只查出站 User-Agent
+node scripts/privacy-scan.mjs    # 脱敏
 npm pack --dry-run               # 看发布包里有什么
 ```
 

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// 静态近似检查：插件的错误出口是否都带 status + code，且 code 在 ERROR-CODES.md §3 词表里。
+// 静态近似检查：插件的错误出口是否都带 status + code，且 code 在本文件的 CODE_LIST 词表里。
 //
 //   node scripts/check-error-codes.mjs [插件目录] [--json]
 //
-// 抓的是**形态**，不是语义；语义最终靠人工评审（见 ERROR-CODES.md §8 验收清单）。
+// 抓的是**形态**，不是语义；语义最终靠人工评审（AGENTS.md 坑表最后一条）。
 // 但形态错了，语义基本也错：一个 404 用在「不支持的端点」上，宿主就会去换模型。
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-// §3 词表（加码要改 ERROR-CODES.md 并升版本，这里同步）
+// 词表（加码要同步这里与 docs/internals.md 的「magpie 契约要点」）
 const CODES = new Set([
   "sign_in_required",
   "session_expired",
