@@ -52,6 +52,17 @@ if (!VERSION) {
   process.exit(2)
 }
 
+// OWN_SLUG 是**本仓库**在 GitHub 上的位置（owner/name），从 package.json 的
+// repository 读。版本号只跟它对齐：别的仓库（脚手架本体
+// MYCF711/magpie-plugin-scaffold、actions/checkout 之类）的 tag 是**别人**的版本，
+// 派生仓库一 bump 就会把它们全误判成「过期版本号」。
+const OWN_SLUG = String(PKG.repository?.url ?? "")
+  .replace(/^git\+/, "")
+  .replace(/^https?:\/\/github\.com\//, "")
+  .replace(/\.git$/, "")
+  .replace(/^github\.com\//, "")
+  .trim()
+
 // 被跟踪的文本文件（走 git，避免扫到 node_modules / 临时文件）
 function trackedFiles() {
   try {
@@ -89,10 +100,11 @@ const SKIP_VERSION_CHECK = [
 const SYNC = process.argv.includes("--sync")
 
 ;(() => {
-  // 只认两种**紧贴着仓库名**的形态，别的一律不碰：
-  //   A. `magpie-plugin-scaffold#vX.Y.Z` / `magpie-plugin-scaffold@vX.Y.Z`
-  //   B. `magpie-plugin-scaffold/.github/actions/check@vX.Y.Z`（uses: 里的 action 引用）
+  // 只认两种**紧贴着本仓库名**的形态，别的一律不碰：
+  //   A. `owner/name#vX.Y.Z` / `owner/name@vX.Y.Z`
+  //   B. `owner/name/<path>@vX.Y.Z`（uses: 里的 action 引用）
   //
+  // 仓库名从 package.json 的 repository 读，所以派生仓库改自己的 slug 不用改脚本。
   // 示例里故意写 `vX.Y.Z` 而不是某个具体版本：写具体版本的话，这段注释自己就会被
   // 本检查判成「过期版本号」，每次发版都要连脚本一起改 —— 那正好是它在抓的病。
   //
@@ -100,10 +112,13 @@ const SYNC = process.argv.includes("--sync")
   //   `ossf/scorecard-action@v2.4.0`
   // 误判成「文档版本号过期」，PR 第一次跑就红了。这种文件级的粗判据不能用：
   // 一个 workflow 里只要出现一次仓库名，整个文件里的所有版本号都会被牵连。
-  const PATTERNS = [
-    /magpie-plugin-scaffold([#@])v(\d+\.\d+\.\d+)/g,
-    /magpie-plugin-scaffold\/[^\s@]*@v(\d+\.\d+\.\d+)/g,
-  ]
+  const esc = OWN_SLUG.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+  const PATTERNS = OWN_SLUG
+    ? [
+        new RegExp(`${esc}([#@])v(\\d+\\.\\d+\\.\\d+)`, "g"),
+        new RegExp(`${esc}/[^\\s@]*@v(\\d+\\.\\d+\\.\\d+)`, "g"),
+      ]
+    : []
   const bad = []
   const synced = []
 

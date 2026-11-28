@@ -140,7 +140,9 @@ test("a plan whose start has come is live, not coming", async () => {
 // failed "ZCode's Start Plan has ended or was never started". ZCode itself
 // counts a Start Plan that starts later as entitled
 // (zaiStartPlanBilling.ts resolveStartPlanBalanceAvailability, "pending"),
-// so the sign-in takes it, and the card names its start.
+// so the sign-in takes it, and the card names its start. With no plan at
+// all it is now taken as a gift-only account (ZCode's jwt, no key), so the
+// daily check-in can claim a plan later instead of the login being refused.
 function bigmodel(plans) {
   return serve(({ url }) => {
     const p = url.pathname
@@ -167,7 +169,7 @@ for (const status of ["active", "pending_unknown_word"]) {
     expect(r.error).toBeUndefined()
     // the balance is asked as ZCode 3.17.2 asks it: it judges by app_version
     const b = calls.find((c) => c.url.pathname === "/api/v1/zcode-plan/billing/balance")
-    expect(b.url.searchParams.get("app_version")).toBe("3.17.2")
+    expect(b.url.searchParams.get("app_version")).toBe(_internal.APP_VERSION)
     expect(r.type).toBe("success")
     const s = JSON.parse(r.refresh)
     expect(s).toMatchObject({ site: "bigmodel", plan: "Start Plan" })
@@ -178,11 +180,19 @@ for (const status of ["active", "pending_unknown_word"]) {
   })
 }
 
-test("a sign-in with no plan at all, or only an expired one, still says so", async () => {
+test("没有套餐也能登录：只留 ZCode jwt，签到领到福利后就能用", async () => {
   for (const plans of [[], [{ ...next("expired") }], [{ ...live, ends_at: now - 60 }]]) {
     bigmodel(plans)
     const r = await signIn()
-    expect(r.type).toBe("failed")
-    expect(r.error).toContain("ZCode's Start Plan has ended or was never started")
+    expect(r.error).toBeUndefined()
+    expect(r.type).toBe("success")
+    const s = JSON.parse(r.refresh)
+    expect(s).toMatchObject({ site: "bigmodel", plan: "ZCode gift" })
+    expect(s.jwt).toBeTruthy()
+    // ★ 没有 Coding Plan 就不留它的 key：keyless 才会走 Start Plan 通道，
+    //   不会把请求发给一个必然 1113 的 key
+    expect(s.key).toBeUndefined()
+    expect(r.access).toBe(s.jwt)
+    expect(r.expires).toBeGreaterThan(0)
   }
 })

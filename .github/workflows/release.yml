@@ -54,12 +54,9 @@ jobs:
       - name: 发布前检查与测试
         run: |
           set -euo pipefail
+          # 派生仓库只走严格模式（--template 只属于脚手架自身）。
           if [ -f scripts/check.mjs ]; then
-            if node -e "process.exit(require('./package.json').scripts?.['check:template'] ? 0 : 1)"; then
-              npm run check:template
-            else
-              node scripts/check.mjs
-            fi
+            node scripts/check.mjs
           fi
           if node -e "process.exit(require('./package.json').scripts?.test ? 0 : 1)"; then
             npm test

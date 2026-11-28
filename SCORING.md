@@ -20,8 +20,8 @@ node scripts/score.mjs ../my-plugin
 | `package.json.name` 是 slug（无空格），`magpie.name` 是「中文 + English」显示名，不是占位符 / npm 包名 | ☐ |
 | `package.json` 的 `repository` 不是 `github.com/MYCF711/magpie-plugin-scaffold` | ☐ |
 | `registry-entry.json` 的 `package` 与 **npm 包名**（`publish-npm.mjs` 的 `PUBLISH_AS`）一致 | ☐ |
-| 入口文件或 `src/**` 里的 `const PROVIDER` 不是 `xxx` / `acme` / `your-provider` | ☐ |
-| 入口文件或 `src/**` 里的 `const BASE` 不是模板默认值 `https://api.xxx.example/v1`，也不含 `xxx` | ☐ |
+| `registry-entry.json` 的 `providers[0]`（没有才看入口 / `src/**` 的 `const PROVIDER`）不是 `xxx` / `acme` / `your-provider` | ☐ |
+| 入口文件或 `src/**` 里已没有模板默认端点 `https://api.xxx.example/v1`，且至少有**一个**厂商 `https://` 端点（`SITES` / `*_BASE` / `config.api` 都算） | ☐ |
 | 入口文件里没有 `throw new Error("TODO…")`（模板的五个 TODO 函数都已实现） | ☐ |
 
 **任一条不中 → 总分封顶 60，且 `score.mjs` 会明说「这是模板原样，不是你的插件」。**
@@ -30,6 +30,9 @@ node scripts/score.mjs ../my-plugin
 
 > ⚠ `.example` 域名**不会被误判**（虚构/示例供应商本来就该用它）：判据是「和模板默认值不同」，
 > 不是「含 example」。`src/` 里的常量也认 —— 按 AGENTS 第五节把 `index.mjs` 只做装配是允许的。
+>
+> 一个包有两个站点（国内 / 国际，见 MULTI-PROVIDER）时**没有单一的 `BASE`**：
+> 判据改成「模板默认端点已不在 + 至少一个厂商端点」，否则这种插件会被误判成模板原样。
 
 ---
 

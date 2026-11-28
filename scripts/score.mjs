@@ -198,6 +198,8 @@ function publishAsName(pkg) {
 }
 
 const PLACEHOLDER_MARKERS = ["未命名", "Unnamed", "TODO"]
+const PLACEHOLDER_PROVIDERS = ["xxx", "acme", "your-provider", "your_provider"]
+const TEMPLATE_BASE = "https://api.xxx.example/v1"
 
 // ── 身份门：模板原样不算分 ────────────────────────────────────────────
 
@@ -222,8 +224,18 @@ try {
   entrySrc = readFileSync(join(ROOT, String(idPkg?.main ?? "index.mjs")), "utf8")
 } catch {}
 const allSrc = entrySrc + "\n" + readTree(join(ROOT, "src"))
-const providerOf = allSrc.match(/const\s+PROVIDER\s*=\s*["'`]([^"'`]+)["'`]/)?.[1] ?? ""
-const baseOf = allSrc.match(/const\s+BASE\s*=\s*["'`]([^"'`]+)["'`]/)?.[1] ?? ""
+// provider id 以 registry-entry.json 为准（市场页读的就是它）；没有才回源码。
+// 多站点插件（国内 / 国际）没有统一的 `const BASE`，所以 BASE 的判据是
+// 「模板默认端点已不在」且「入口或 src/ 里至少有一个厂商 https 端点」——
+// SITES / ZAI_BASE / BIGMODEL_BASE / config 的 api 都算。
+const registryProvider = (Array.isArray(idRe?.providers) ? idRe.providers : [])
+  .map(String)
+  .find((p) => p && !PLACEHOLDER_PROVIDERS.includes(p)) ?? ""
+const sourceProvider = allSrc.match(/const\s+PROVIDER\s*=\s*["'`]([^"'`]+)["'`]/)?.[1] ?? ""
+const providerOf = registryProvider || sourceProvider
+const endpoints = [...new Set([...allSrc.matchAll(/["'`](https:\/\/[^"'`\s]+)["'`]/g)].map((m) => m[1]))]
+  .filter((u) => !/xxx/i.test(u) && !/\.example\.[a-z]+$/i.test(u))
+const baseOf = endpoints[0] ?? ""
 const idNpmName = publishAsName(idPkg)
 const idName = String(idPkg?.name ?? "")
 const idDisplay = String(idPkg?.magpie?.name ?? "")
@@ -235,8 +247,8 @@ const gate = {
   "包名是 slug，magpie.name 是 中文 + English 显示名": idNameOk && idDisplayOk && idDisplay !== idNpmName,
   "repository 不是模板地址": !!idPkg?.repository?.url && !String(idPkg.repository.url).includes("MYCF711/magpie-plugin-scaffold"),
   "registry-entry 的 package 与 npm 包名一致": !!idRe?.package && idRe.package === idNpmName,
-  "PROVIDER 不是模板占位": !!providerOf && !["xxx", "acme", "your-provider", "your_provider"].includes(providerOf),
-  "BASE 不是模板占位": !!baseOf && baseOf !== "https://api.xxx.example/v1" && !/xxx/i.test(baseOf),
+  "PROVIDER 不是模板占位": !!providerOf && !PLACEHOLDER_PROVIDERS.includes(providerOf),
+  "BASE 不是模板占位": !!baseOf && baseOf !== TEMPLATE_BASE && !allSrc.includes(TEMPLATE_BASE) && !/xxx/i.test(baseOf),
   "TODO 函数已实现（不再 throw TODO）": !/throw\s+new\s+Error\(\s*["'`]TODO/.test(entrySrc),
 }
 const gateOk = Object.values(gate).every(Boolean)

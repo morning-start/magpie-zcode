@@ -359,6 +359,25 @@ test('preview 与营销 feed 合并去重，campaign id 补到同名 plan 上', 
   ])
 })
 
+// ④之二 领完一个 plan 后 ZCode 又放出下一个：同一次签到里继续领
+test('领完一个 plan 后再出现的 plan，同一次签到继续领', async () => {
+  let previews = 0
+  const calls = upstream({
+    '/api/v1/zcode-plan/billing/preview': () =>
+      ok({ plans: ++previews === 1 ? [plan('p1')] : previews === 2 ? [plan('p2')] : [] }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'claimed')
+  // ★ 不是「领到第一个就收工」：第二次读到的 p2 也领了
+  assert.deepEqual(claims(calls), ['p1', 'p2'])
+  assert.match(out.message, /p1/)
+  assert.match(out.message, /p2/)
+  // 后面的福利可能晚些才投放：领到也要留一个 30 分钟后的再看
+  assert.ok(out.until)
+})
+
 // ⑤ 一个来源失败只是降级
 test('营销 feed 挂了不影响 preview 那条主路径', async () => {
   const calls = upstream({
@@ -496,6 +515,47 @@ test('解不出验证码：退回 captcha 结果，且不 post claim', async () 
   assert.deepEqual(receipts(calls), [])
 })
 
+test('验证码解法只给空白：当 captcha，不 post claim', async () => {
+  const calls = upstream({
+    '/api/v1/client/configs': () => configsWith(captchaConfig),
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1')] }),
+  })
+  setCaptchaSolver(async () => ({ param: '  ', region: 'cn' }))
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'captcha')
+  assert.match(out.message, /no parameter/)
+  assert.deepEqual(claims(calls), [])
+})
+
+test('人工验证：签到不等窗口里的人，他点完后领取在后台发出去', async () => {
+  const calls = upstream({
+    '/api/v1/client/configs': () => configsWith(captchaConfig),
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1')] }),
+  })
+  let finish = null
+  setCaptchaSolver(async () => {
+    // 窗口开着、人还没点完：解法交出一个还挂着的 promise
+    const err = new Error('the security check is waiting for a person')
+    err.pending = new Promise((res) => { finish = res })
+    throw err
+  })
+
+  const out = await claimDaily(account)
+
+  // ★ 签到自己先回答了：不占着 magpie 的期限
+  assert.equal(out.outcome, 'captcha')
+  assert.match(out.message, /window is open/)
+  assert.deepEqual(claims(calls), [])
+  // 人点完了 → 领取在后台发出去
+  finish({ param: 'P', region: 'cn' })
+  await new Promise((r) => setTimeout(r, 30))
+  assert.deepEqual(claims(calls), ['p1'])
+  const claim = calls.find((c) => c.url.pathname === '/api/v1/zcode-plan/billing/claim')
+  assert.equal(claim.headers.get('x-aliyun-captcha-verify-param'), 'P')
+})
+
 test('验证码配置关着：不跑浏览器，claim 不带阿里云头', async () => {
   const calls = upstream({
     '/api/v1/client/configs': () => configsWith({ enabled: false, sceneId: 'scene' }),
@@ -525,4 +585,114 @@ test('验证码配置读不懂：failed，不 post claim', async () => {
 
   assert.equal(out.outcome, 'failed')
   assert.deepEqual(claims(calls), [])
+})
+
+// ⑨ 客户端指纹：ZCode 按整套头认「是不是自己的客户端」（zac_3 的
+// zai_headers_with_version）。只带 app_version 一个是不够的 —— 领取链路
+// 的每个请求都要同一套，而且 x-request-id 每个请求都新。
+test('领取链路的每个请求都带 ZCode 客户端指纹头', async () => {
+  const calls = upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1')] }),
+    '/api/v1/marketing/touch': () => ok({ deliveries: [delivery('c-1', 'p1')] }),
+  })
+
+  await claimDaily(account)
+
+  const paths = [
+    '/api/v1/client/configs',
+    '/api/v1/event/report',
+    '/api/v1/zcode-plan/billing/preview',
+    '/api/v1/marketing/touch',
+    '/api/v1/zcode-plan/billing/claim',
+    '/api/v1/marketing/touch/action',
+  ]
+  for (const path of paths) {
+    const c = calls.find((x) => x.url.pathname === path)
+    assert.ok(c, path + ' 没发')
+    assert.equal(c.headers.get('http-referer'), 'https://zcode.z.ai', path)
+    assert.equal(c.headers.get('x-title'), 'Z Code@electron', path)
+    assert.equal(c.headers.get('x-release-channel'), 'production', path)
+    assert.equal(c.headers.get('x-zcode-app-version'), APP_VERSION, path)
+    assert.ok(c.headers.get('x-platform'), path)
+    assert.ok(c.headers.get('x-client-language'), path)
+    // 官方 JSON 请求头里就是 unknown（不是本机 IANA 时区）；2026-11-28 的
+    // 十头对照里这是唯一一处差异，锁住它别再漂回去
+    assert.equal(c.headers.get('x-client-timezone'), 'unknown', path)
+    assert.ok(c.headers.get('x-os-category'), path)
+    assert.ok(c.headers.get('x-os-version'), path)
+    assert.match(c.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i, path)
+  }
+  // 每个请求都有自己的 x-request-id
+  const ids = paths.map((p) => calls.find((x) => x.url.pathname === p).headers.get('x-request-id'))
+  assert.equal(new Set(ids).size, ids.length)
+})
+
+// ⑩ 错误码要有稳定含义：上游不带 msg 时，用户仍要知道「计划没了」还是「该重登」
+test('claim 的 1001 / 401 有稳定文案', async () => {
+  upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1')] }),
+    '/api/v1/zcode-plan/billing/claim': () => refusal(1001, '', 400),
+  })
+  let out = await claimDaily(account)
+  assert.match(out.message, /plan no longer exists/)
+  assert.match(out.message, /code 1001/)
+
+  resetRateWait()
+  resetClientConfigs()
+  upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [plan('p1')] }),
+    '/api/v1/zcode-plan/billing/claim': () =>
+      new Response(JSON.stringify({ code: 401, msg: '' }), { status: 401, headers: { 'content-type': 'application/json' } }),
+  })
+  out = await claimDaily(account)
+  assert.match(out.message, /sign in again before claiming/)
+  assert.match(out.message, /code 401/)
+})
+
+// ⑫ 签到结果要说清「领到了什么」：plan 的 grant（token 额度）与起止时间
+test('领取成功：message 带出额度与起止时间', async () => {
+  const start = nowSeconds + 60
+  const end = nowSeconds + 86400
+  const gift = {
+    plan_id: 'p1',
+    name: 'ZCODE WEEKEND BUILD',
+    entitlements: [
+      { meter: 'model_usage', unit_type: 'token', show_name: 'GLM-5.3', grant_units: 500_000_000, period: 'one_time' },
+      // 不是 model_usage/token 的 entitlement 不算额度，不能带进 message
+      { meter: 'requests', unit_type: 'count', show_name: 'ignored', grant_units: 10 },
+    ],
+  }
+  upstream({
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [gift] }),
+    '/api/v1/zcode-plan/billing/claim': () => ok({ plan: { starts_at: start, ends_at: end } }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'claimed')
+  assert.match(out.message, /ZCODE WEEKEND BUILD/)
+  assert.match(out.message, /GLM-5\.3/)
+  assert.match(out.message, /500M tokens/)
+  assert.match(out.message, /one-time/)
+  assert.ok(out.message.includes(new Date(start * 1000).toISOString()), out.message)
+  assert.ok(out.message.includes(new Date(end * 1000).toISOString()), out.message)
+  assert.doesNotMatch(out.message, /ignored/)
+})
+
+// ⑪ 活跃上报是 preview 发放当天 plan 的前置：上报失败 + 两个列表都空，
+// outcome 仍是 inactive（既有契约：上报失败只降级），但文案必须带出
+// 「上报没送到」——不能只剩一句「今天没有可领」
+test('活跃上报失败且读不到 plan：inactive 文案里要交代上报失败', async () => {
+  upstream({
+    '/api/v1/event/report': () => new Response('', { status: 502 }),
+    '/api/v1/zcode-plan/billing/preview': () => ok({ plans: [] }),
+    '/api/v1/marketing/touch': () => ok({ deliveries: [] }),
+  })
+
+  const out = await claimDaily(account)
+
+  assert.equal(out.outcome, 'inactive')
+  assert.ok(out.until)
+  assert.match(out.message, /activity report/)
+  assert.match(out.message, /app_launch/)
 })

@@ -19,7 +19,7 @@
 //
 // ⚠ 入口文件只导出插件函数和 _internal（测试用）—— 别的导出会被当成插件调用。
 
-import { PROVIDER, PROVIDER_NAME, FREE_FIRST, MODELS, START_MODELS, START_BASE, ZAI_BASE, SITES, siteOf, isTeam, keyDevice } from "./src/zcode.mjs"
+import { PROVIDER, PROVIDER_NAME, FREE_FIRST, ICON, APP_VERSION, FALLBACK_APP_VERSION, MODELS, START_MODELS, START_BASE, ZAI_BASE, SITES, siteOf, isTeam, keyDevice } from "./src/zcode.mjs"
 import { entry, model, modelsOf, planID, zcodeConfig, config, clientConfigs, resetClientConfigs } from "./src/catalog.mjs"
 import { stateOf } from "./src/session.mjs"
 import { located, ownSignIn } from "./src/own.mjs"
@@ -150,8 +150,9 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
       // (DEFAULT_ACCOUNTS); a magpie that doesn't read it uses them all
       maxAccounts: DEFAULT_ACCOUNTS,
       // ⚠ 图标要写两份，缺一份就有地方显示灰方块：这里给供应商列表和用量卡，
-      // package.json 的 magpie.icon 给插件列表和详情页。两处内容一样。
-      icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjMTQxNTFhIi8+PHRleHQgeD0iNjQiIHk9Ijg2IiBmb250LXNpemU9IjcyIiBmb250LWZhbWlseT0ic3lzdGVtLXVpLHNhbnMtc2VyaWYiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiM0ZDZmZjciIHRleHQtYW5jaG9yPSJtaWRkbGUiPlo8L3RleHQ+PC9zdmc+",
+      // package.json 的 magpie.icon 给插件列表和详情页。代码里只有 src/zcode.mjs
+      // 的 ICON 一份，package.json 那份手动保持同值。
+      icon: ICON,
       // magpie's own switches (OpenCode never reads auth.options), read at
       // each request through input.magpie
       options: [
@@ -288,7 +289,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
 // 供测试引用（⚠ 入口文件只导出插件函数和这个对象 —— 别的导出会被当成插件调用）
 export const _internal = {
   // 身份与常量
-  PROVIDER, PROVIDER_NAME, FREE_FIRST, MODELS, START_MODELS, START_BASE, ZAI_BASE, SITES,
+  PROVIDER, PROVIDER_NAME, FREE_FIRST, APP_VERSION, FALLBACK_APP_VERSION, MODELS, START_MODELS, START_BASE, ZAI_BASE, SITES,
   // 状态与缓存（测试要清、要注入）
   routes, blocked, sidelined, teamKeys, rateWait, startGate, busyHold, edge,
   // 常量

@@ -4,7 +4,7 @@
 // callback()：轮询 ZCode 的 flow，拿到 token 后再决定这个账号用哪条路。
 
 import { SITES, ZAI_API, ZCODE, APP_VERSION, first, sleep, who, uidOf, jwtExpiry, anyDevice, uuid } from "./zcode.mjs"
-import { TEAM } from "./zcode.mjs"
+import { TEAM, isTeam } from "./zcode.mjs"
 import { call } from "./zai-call.mjs"
 import { keysURL, projectKey, teamHeaders } from "./keys.mjs"
 import { plan } from "./plan.mjs"
@@ -149,9 +149,14 @@ async function signedIn(site, token, jwt, device, onTeam = false) {
   if (err && berr) throw new Error(`${err.message}; ZCode's Start Plan: ${berr.message}`)
   if (err) throw err
   if (berr) throw new Error(`this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's Start Plan could not be read: ${berr.message}`)
-  throw new Error(
-    `this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's Start Plan has ended or was never started — subscribe at ${SITES[site].subscribe}, then sign in again`,
-  )
+  if (!jwt) throw new Error(`this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's sign-in gave no session to keep — sign in again`)
+  // No Coding Plan and no Start Plan yet is still a usable account: keep
+  // ZCode's jwt alone (a gift-only account). The daily check-in can claim a
+  // gift plan later, and plansOf routes a keyless account to the Start Plan;
+  // the card says there is nothing to spend until one is claimed. Before
+  // this, the sign-in refused the account, so the check-in that would have
+  // claimed its gift plan never ran.
+  return { base: SITES[site].base, jwt, plan: "ZCode gift" }
 }
 
 // authorize opens ZCode's sign-in flow on site; its callback polls it.

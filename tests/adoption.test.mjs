@@ -82,4 +82,8 @@ test("package.json 只暴露一个 magpie-plugin bin，CI 自测 Action", () => 
 
   const ci = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
   assert.match(ci, /\.\/\.github\/actions\/check/, "本仓库 CI 必须自测这个 Action")
+  // 派生仓库不保留脚手架的宽松模式：占位符必须在 CI 就红，而不是等用户装上
+  assert.equal(pkg.scripts?.["check:template"], undefined, "派生仓库不应保留 check:template")
+  assert.doesNotMatch(ci, /npm run check:template/, "CI 不能因为 check:template 走宽松模式")
+  assert.doesNotMatch(ci, /template:\s*"true"/, "派生仓库的 Action 自测必须走严格模式")
 })

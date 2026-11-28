@@ -23,13 +23,9 @@ jobs:
           node-version: 22
 
       - name: 供应商插件规定
-        run: |
-          set -euo pipefail
-          if node -e "process.exit(require('./package.json').scripts?.['check:template'] ? 0 : 1)"; then
-            npm run check:template
-          else
-            node scripts/check.mjs
-          fi
+        # 派生仓库只走严格模式：--template 只属于脚手架自身（create.mjs 会删掉
+        # check:template，这里也显式不认它 —— 否则占位符会被 CI 放行）。
+        run: node scripts/check.mjs
 
       - name: 语义测试
         run: npm test
@@ -53,4 +49,4 @@ jobs:
       - uses: ./.github/actions/check
         with:
           target: .
-          template: "true"
+          template: "false"

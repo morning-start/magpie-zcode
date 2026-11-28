@@ -11,15 +11,18 @@
 //   ③ 无感通过后页面把参数 POST 回来；服务关掉、浏览器退出、一次性 profile 删除
 //
 // 三条边界（写错会静默失败）：
-//   · 只跑无感（startTracelessVerification）。8 秒没通过就算失败 —— 签到是后台跑的，
-//     没有人会来点「点击完成验证」，所以**绝不**退化成弹按钮等人；
-//   · 找不到浏览器 / 无感被风控 / 超时，一律抛错，由 claimDaily 退回 captcha 结果
-//     （magpie 契约里 captcha 的含义就是「让用户去官方 App 手动签」）；
+//   · 先跑无感（startTracelessVerification），8 秒没通过就换一个走法；
+//   · 无感明确说「要人工」（interactive / no-traceless）时，**把窗口开到屏幕上**
+//     让用户自己点完，插件拿着参数继续领取 —— 用户不用去 App 里手动领
+//     （MAGPIE_ZCODE_CAPTCHA_VISIBLE=0 可以不要这个弹窗，退回「去 App 领」）；
+//   · 找不到浏览器 / 人工那一轮也没做成 / 超时，一律抛错，由 claimDaily 退回
+//     captcha 结果（magpie 契约里 captcha 的含义就是「让用户去官方 App 手动签」）；
 //   · 全局串行：多账号同时签到只开一个浏览器，不会一次弹出五个。
 //
-// 为什么浏览器要开在屏幕外而不是 --headless：阿里云的无感验证会看浏览器指纹，
+// 为什么第一轮要开在屏幕外而不是 --headless：阿里云的无感验证会看浏览器指纹，
 // 纯 headless 容易被判成机器人直接要人工验证；zcode-switch 用的也是「真窗口、
-// 藏起来」。需要无头时用 MAGPIE_ZCODE_CAPTCHA_HEADLESS=1 显式打开。
+// 藏起来」。需要无头时用 MAGPIE_ZCODE_CAPTCHA_HEADLESS=1 显式打开 ——
+// 但那也意味着无感失败后没有人工那一轮（没人能点一个看不见的窗口）。
 
 import { execFileSync, spawn } from "node:child_process"
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs"
@@ -30,8 +33,14 @@ import { findBrowser } from "./browser-login.mjs"
 
 // SDK_URL 是阿里云验证码前端的官方地址；ZCode 的 scene 就绑在这个 SDK 上。
 export const SDK_URL = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"
-// TRACELESS_MS 是无感验证的等待上限：过了就说明它要人工，直接算失败。
+// TRACELESS_MS 是无感验证的等待上限：过了就说明它要人工。
 export const TRACELESS_MS = 8000
+// INTERACTIVE_TIMEOUT_MS 是「人工验证」那一轮的上限：窗口开着等人点，
+// 超时就当没解出来（退回 captcha，用户去 App 领）。
+export const INTERACTIVE_TIMEOUT_MS = 120_000
+// HUMAN_WAIT_MS 是调用方（签到）等人的上限：等不到就把窗口留在那儿，
+// 让人点完时后台把领取发出去 —— 签到本身不等 magpie 的期限。
+export const HUMAN_WAIT_MS = 20_000
 // DEFAULT_TIMEOUT_MS 是整个解法的上限（含浏览器启动与页面加载）。
 export const DEFAULT_TIMEOUT_MS = 45_000
 // MAX_PARAM 是回传参数的长度上限（正常是一段 JWT 形态的串，远小于此）。
@@ -68,27 +77,31 @@ export function captchaOf(configs) {
  * 页面完全受本模块控制（由本地服务发出），除了阿里云 SDK 不加载任何第三方脚本。
  * 参数用 JSON.stringify 注入，避免 scene/region 里的引号把脚本打断。
  *
- * @param {{sceneId:string, region?:string, prefix?:string, sdk?:string, tracelessMs?:number}} o
+ * interactive 是「人工那一轮」：窗口开到屏幕上，页面把阿里云的验证弹窗直接
+ * 打开（showCaptcha），等用户点完 —— 不再 8 秒就放弃，也不把失败当成结论。
+ *
+ * @param {{sceneId:string, region?:string, prefix?:string, sdk?:string, tracelessMs?:number, interactive?:boolean}} o
  * @returns {string}
  */
-export function captchaPage({ sceneId, region = "", prefix = "", sdk = SDK_URL, tracelessMs = TRACELESS_MS }) {
+export function captchaPage({ sceneId, region = "", prefix = "", sdk = SDK_URL, tracelessMs = TRACELESS_MS, interactive = false }) {
   const j = (v) => JSON.stringify(String(v ?? ""))
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>ZCode · 安全验证</title>
+<title>ZCode · 安全验证${interactive ? "（请手动完成）" : ""}</title>
 <style>
-  html, body { margin: 0; background: #0a0a0c; color: #9aa0aa; font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  html, body { margin: 0; background: ${interactive ? "#f5f6f8" : "#0a0a0c"}; color: ${interactive ? "#1b1d21" : "#9aa0aa"}; font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
   #hint { padding: 18px 20px 8px; }
 </style>
 </head>
 <body>
-<div id="hint">正在完成 ZCode 的安全验证…</div>
+<div id="hint">${interactive ? "请在下面完成 ZCode 的安全验证（点选 / 滑动），完成后插件会自动继续领取。" : "正在完成 ZCode 的安全验证…"}</div>
 <div id="holder"></div>
 <button id="btn" type="button" hidden></button>
 <script>
   var SCENE = ${j(sceneId)}, REGION = ${j(region)}, PREFIX = ${j(prefix)}, TRACELESS_MS = ${Number(tracelessMs) || TRACELESS_MS};
+  var INTERACTIVE = ${interactive ? "true" : "false"};
   var settled = false;
   // sendBeacon 而不是 fetch：这是一次「送到就行」的回传（页面不等回应），
   // 同源不受 CORS 影响，而且这个模块自己不向上游发请求 —— 打阿里云的是浏览器。
@@ -115,6 +128,13 @@ export function captchaPage({ sceneId, region = "", prefix = "", sdk = SDK_URL, 
         element: "#holder",
         button: "#btn",
         getInstance: function (instance) {
+          if (INTERACTIVE) {
+            // 人工那一轮：把验证弹窗直接打开，等用户点完。无感也照跑，
+            // 顺利的话根本不用人碰。
+            try { if (instance && typeof instance.showCaptcha === "function") instance.showCaptcha(); } catch (e) {}
+            if (instance && typeof instance.startTracelessVerification === "function") instance.startTracelessVerification();
+            return;
+          }
           if (instance && typeof instance.startTracelessVerification === "function") {
             instance.startTracelessVerification();
             setTimeout(function () { fail("interactive") }, TRACELESS_MS);
@@ -242,37 +262,30 @@ export function sweepProfiles({ olderThanMs = 2 * 3600_000, now = Date.now() } =
 }
 
 /**
- * solveCaptcha 跑一次无感验证，返回可以放进 claim 请求头的参数。
+ * interactiveAllowed：要不要在无感失败后弹一个屏幕上的窗口让用户手动过。
  *
- * 失败一律抛错（没有浏览器、页面载入不到 SDK、无感要人工、超时、被 abort），
- * 由调用方决定怎么降级 —— 本模块不猜「大概能过」。
- *
- * @param {object} o
- * @param {string} o.sceneId 阿里云场景 id（来自 client/configs）
- * @param {string} [o.region]
- * @param {string} [o.prefix]
- * @param {number} [o.timeoutMs]
- * @param {{name:string,path:string}|null} [o.browser] findBrowser() 的结果；测试可注入
- * @param {typeof spawn} [o.spawn]
- * @param {AbortSignal} [o.signal]
- * @returns {Promise<{param:string, region:string}>}
+ * 默认要（用户点一次，比去 App 里手动领省事）；MAGPIE_ZCODE_CAPTCHA_VISIBLE=0
+ * 关掉，就回到「去 ZCode App 手动领」的老路。
  */
-export async function solveCaptcha({
-  sceneId,
-  region = "",
-  prefix = "",
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-  browser,
-  spawn: spawnBrowser = spawn,
-  signal,
-} = {}) {
-  if (!sceneId) throw new Error("ZCode 没有给验证码场景（sceneId）")
-  const found = browser ?? findBrowser()
-  if (!found?.path) throw new Error("没有可用的 Chromium 浏览器（Chrome / Edge / 国产 Chromium 任一）")
+export function interactiveAllowed() {
+  const v = String(process.env.MAGPIE_ZCODE_CAPTCHA_VISIBLE ?? "").trim().toLowerCase()
+  return !(v === "0" || v === "false" || v === "off" || v === "no")
+}
 
-  // 以前失败的残留先扫掉：它们多半是浏览器没杀干净留下的
-  sweepProfiles()
-  const { port, param, close } = await listen(captchaPage({ sceneId, region, prefix }), { timeoutMs, signal })
+// humanNeeded：这一轮的失败是不是「要人来点」——只有这两种才值得再开一个
+// 屏幕上的窗口（浏览器自己没跑起来时，弹窗也一样跑不起来）。
+function humanNeeded(e) {
+  return /interactive|no-traceless/i.test(String(e?.message ?? ""))
+}
+
+/**
+ * runBrowser 开一次浏览器跑这一页，等参数或失败，然后收拾干净。
+ *
+ * visible=false：窗口藏在屏幕外，跑无感。visible=true：窗口开到屏幕上，
+ * 页面把阿里云的验证弹窗打开，等用户点完。
+ */
+async function runBrowser({ found, sceneId, region, prefix, visible, timeoutMs, spawnBrowser, signal }) {
+  const { port, param, close } = await listen(captchaPage({ sceneId, region, prefix, interactive: visible }), { timeoutMs, signal })
   const profile = mkdtempSync(join(tmpdir(), "magpie-zcode-captcha-"))
   const child = spawnBrowser(found.path, [
     `--user-data-dir=${profile}`,
@@ -283,10 +296,13 @@ export async function solveCaptcha({
     "--disable-component-update",
     "--disable-sync",
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-    // 真窗口、藏到屏幕外：无感验证看指纹，纯 headless 更容易被要求人工
-    ...(process.env.MAGPIE_ZCODE_CAPTCHA_HEADLESS === "1"
-      ? ["--headless=new"]
-      : ["--window-size=420,360", "--window-position=-32000,-32000"]),
+    // 真窗口、藏到屏幕外：无感验证看指纹，纯 headless 更容易被要求人工。
+    // 人工那一轮必须开着屏幕（没人能点一个看不见的窗口）。
+    ...(visible
+      ? ["--window-size=560,640", "--window-position=120,120"]
+      : process.env.MAGPIE_ZCODE_CAPTCHA_HEADLESS === "1"
+        ? ["--headless=new"]
+        : ["--window-size=420,360", "--window-position=-32000,-32000"]),
     `http://127.0.0.1:${port}/`,
   ], { stdio: "ignore", windowsHide: true })
 
@@ -298,6 +314,86 @@ export async function solveCaptcha({
     try { close() } catch {}
     // 浏览器刚被 taskkill，profile 里的文件还锁着：rmSync 的 maxRetries 就是干这个的
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) } catch {}
+  }
+}
+
+/**
+ * solveCaptcha 跑一次安全验证，返回可以放进 claim 请求头的参数。
+ *
+ * 两轮：
+ *   ① 无感（窗口藏在屏幕外，8 秒）—— 多数时候它就够了，用户看不到任何东西；
+ *   ② 无感明确说「要人工」时，把窗口开到屏幕上，等用户点完，插件接着领取。
+ *
+ * 失败一律抛错（没有浏览器、页面载入不到 SDK、人工那一轮没做成、超时、被 abort），
+ * 由调用方决定怎么降级 —— 本模块不猜「大概能过」。
+ *
+ * ② 里等不到人的时候（humanWaitMs 到了），抛出的错上带着 `pending`：
+ * 那是还开着的那个 promise —— 窗口还开着，人点完了它就有着落。调用方
+ * 可以不等它（别占着 magpie 的期限），把它放到后台去。
+ *
+ * @param {object} o
+ * @param {string} o.sceneId 阿里云场景 id（来自 client/configs）
+ * @param {string} [o.region]
+ * @param {string} [o.prefix]
+ * @param {number} [o.timeoutMs]
+ * @param {boolean} [o.interactive] 无感失败后要不要弹窗让人手动过（默认看环境变量）
+ * @param {number} [o.interactiveTimeoutMs] 人工那一轮最多开着多久
+ * @param {number} [o.humanWaitMs] 这一轮自己等人的上限
+ * @param {() => void} [o.onHuman] 窗口开到屏幕上时叫一声
+ * @param {{name:string,path:string}|null} [o.browser] findBrowser() 的结果；测试可注入
+ * @param {typeof spawn} [o.spawn]
+ * @param {AbortSignal} [o.signal]
+ * @returns {Promise<{param:string, region:string}>}
+ */
+export async function solveCaptcha({
+  sceneId,
+  region = "",
+  prefix = "",
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  interactive = interactiveAllowed(),
+  interactiveTimeoutMs = INTERACTIVE_TIMEOUT_MS,
+  humanWaitMs = HUMAN_WAIT_MS,
+  onHuman,
+  browser,
+  spawn: spawnBrowser = spawn,
+  signal,
+} = {}) {
+  if (!sceneId) throw new Error("ZCode 没有给验证码场景（sceneId）")
+  const found = browser ?? findBrowser()
+  if (!found?.path) throw new Error("没有可用的 Chromium 浏览器（Chrome / Edge / 国产 Chromium 任一）")
+
+  // 以前失败的残留先扫掉：它们多半是浏览器没杀干净留下的
+  sweepProfiles()
+  try {
+    // ① 无感：窗口藏在屏幕外，用户看不见
+    return await runBrowser({
+      found, sceneId, region, prefix, visible: false,
+      timeoutMs: Math.min(timeoutMs, TRACELESS_MS + 20_000),
+      spawnBrowser, signal,
+    })
+  } catch (e) {
+    // ② 要人工：把窗口开到屏幕上，让用户自己点完，插件拿着参数继续领
+    if (!interactive || !humanNeeded(e)) throw e
+    const visible = runBrowser({
+      found, sceneId, region, prefix, visible: true,
+      timeoutMs: Math.max(interactiveTimeoutMs, 30_000),
+      spawnBrowser, signal,
+    })
+    // 窗口开着就等一会儿；等不到就把这个 promise 交给调用方，别占着它
+    visible.catch(() => {})
+    try { onHuman?.() } catch {}
+    let timer = null
+    const waited = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("the security check is waiting for a person")), humanWaitMs)
+    })
+    try {
+      return await Promise.race([visible, waited])
+    } catch (err) {
+      err.pending = visible
+      throw err
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 }
 
@@ -317,4 +413,4 @@ export function solveCaptchaSerially(options) {
   return next
 }
 
-export const _internal = { MAX_PARAM, killTree, queue: () => queue }
+export const _internal = { MAX_PARAM, killTree, humanNeeded, queue: () => queue }

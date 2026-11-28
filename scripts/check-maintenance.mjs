@@ -117,18 +117,26 @@ function parseSemver(s) {
 }
 const verKey = (s) => parseSemver(s)?.[0] * 1e6 + parseSemver(s)?.[1] * 1e3 + parseSemver(s)?.[2]
 
-/** 全量 tag：优先问远程（浅克隆也能拿全），失败退回本地 */
+/**
+ * 全量已发布的 tag：以远程 origin 为准（那才是用户 git 源拿得到的那份）。
+ * 远程**答了但一个 tag 都没有** = 本地 tag 没推上去，此时不能退回本地把它当已发布 ——
+ * 这正是「本地看着全对、用户看不到 Release」的假绿。只有远程问不到（没网 / 没 origin）
+ * 才退回本地，并在判据里注明来源。
+ */
 function allTags() {
   const remote = git(["ls-remote", "--tags", "origin"], { timeout: 30000 })
-  if (remote) {
+  if (remote !== null) {
     const set = new Set()
     for (const line of remote.split("\n")) {
       const m = line.match(/refs\/tags\/(v\d+\.\d+\.\d+)(\^\{\})?$/)
       if (m) set.add(m[1])
     }
-    if (set.size > 0) return { tags: [...set], source: "远程 origin" }
+    return {
+      tags: [...set],
+      source: set.size > 0 ? "远程 origin" : "远程 origin（一个 tag 都没有：本地 tag 没推上去）",
+    }
   }
-  return { tags: localTags, source: isShallow ? "本地（浅克隆，可能不全）" : "本地" }
+  return { tags: localTags, source: isShallow ? "本地（浅克隆，可能不全）" : "本地（远程问不到）" }
 }
 
 /** CHANGELOG 里出现过的版本（`## 0.3.9 — 2026-11-04`） */
