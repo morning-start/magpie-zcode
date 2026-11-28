@@ -140,6 +140,19 @@ const uuidOf = (seed) => {
 // key gives the same id on every start, as a sign-in's saved device does
 const keyDevice = (key) => uuidOf("zcode-device\0" + key)
 const first = (...ss) => ss.map((s) => (typeof s === "string" ? s.trim() : "")).find((s) => s) ?? ""
+// logIdOf reads the log id ZCode puts on a reply: the body's `logid`, else
+// the response's x-request-id. One of them is what upstream support asks
+// for when an account is blocked (3012) and nothing local explains it — the
+// body carries it on a business error, and an edge/CDN's HTML page (no
+// body) carries only the header, which is why both are read. A blank or
+// non-string is none: rendering "logid [object Object]" would be worse than
+// saying nothing.
+const logIdOf = (body, headers) => {
+  const inBody = typeof body?.logid === "string" ? body.logid.trim() : ""
+  if (inBody) return inBody
+  const inHead = typeof headers?.get === "function" ? String(headers.get("x-request-id") ?? "").trim() : ""
+  return inHead || ""
+}
 
 // STATUS_TEXT is Go's http.StatusText, which magpie's built-in said a
 // refusal with no message in.
@@ -217,7 +230,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 export {
   PROVIDER, PROVIDER_NAME, FREE_FIRST, APP_VERSION, FALLBACK_APP_VERSION, appVersion, installedAppVersion, UA, ICON,
   ZCODE, ZAI_API, BIGMODEL_API, ZAI_BASE, BIGMODEL_BASE, START_BASE,
-  SITES, siteOf, platform, uuid, uuidOf, keyDevice, anyDevice, first,
+  SITES, siteOf, platform, uuid, uuidOf, keyDevice, anyDevice, first, logIdOf,
   STATUS_TEXT, rootOf, isTeam, jwtExpiry, jwtExpired, EXPIRED,
   num, compact, isNum, startNum, periodOf,
   TEAM, who, uidOf, sleep, UUID, MODELS, START_MODELS,

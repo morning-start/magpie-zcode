@@ -32,12 +32,12 @@
 | 资产 | 数量 |
 |---|---:|
 | `src/` 模块 | 46 个 / 9,711 行（17 个 ZCode 域 + 29 个通用层） |
-| `tests/` | 46 个 / 568 条（`node --test` 全过） |
+| `tests/` | 46 个 / 576 条（`node --test` 全过） |
 
 已验证：
 
 - `node scripts/check.mjs`：45 通过 / 0 警告 / 0 失败；
-- `npm test`：568 通过 / 0 失败；
+- `npm test`：576 通过 / 0 失败；
 - `node scripts/check-ua.mjs .`：退出 0（出站 UA 是 ZCode 客户端）；
 - `node scripts/check-error-codes.mjs .`：退出 0；
 - `node scripts/privacy-scan.mjs`：PASS（0 处）；

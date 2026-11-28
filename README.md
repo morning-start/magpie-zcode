@@ -46,7 +46,7 @@ ZCode 的领取被阿里云验证码守着。插件照 ZCode 客户端自己的�
 
 机器上没有 Chromium、配置里没有场景、或超时了，才退回 `captcha`，让用户去 ZCode App 手动领。
 
-领取链路的每个请求都带 ZCode 客户端自己的完整请求头（版本 / 平台 / 语言 / OS / 每请求一个 `x-request-id`；`X-Client-Timezone` 按官方请求发 `unknown`），且都有超时（领取 25 秒、列表 15 秒）——一次接口卡住不会把签到挂一整天。领取成功时，签到结果会写明领到了什么：plan 名、额度（如 `GLM-5.3, 500M tokens, one-time`）和起止时间。错误码也有固定含义：`1001` 计划没了、`1002` 活动结束或暂不可领、`1004` 不符合条件、`1005` 今日名额用完（按厂商给的 `ends_at` 再问）、`3007` 验证码、`401` 要重新登录。
+领取链路的每个请求都带 ZCode 客户端自己的完整请求头（版本 / 平台 / 语言 / OS / 每请求一个 `x-request-id`；`X-Client-Timezone` 按官方请求发 `unknown`），且都有超时（领取 25 秒、列表 15 秒）——一次接口卡住不会把签到挂一整天。领取成功时，签到结果会写明领到了什么：plan 名、额度（一个 plan 有多个模型份额时合计，如 `GLM-5.3-Flash 300M + GLM-5.3 200M = 500M tokens`）和起止时间；还没到生效时刻的会写 `effective …`。错误码也有固定含义：`1001` 计划没了、`1002` 活动结束或暂不可领、`1004` 此刻不给这个 plan（**也**可能是 ZCode 拒了客户端版本，文案会报出我们发的版本）、`1005` 今日名额用完（按厂商给的 `ends_at` 再问）、`3007` 验证码、`401` 要重新登录。被 `3012` 风控拦下时，文案带上游的 `logid`（体里的 `logid`，没有就用响应头的 `x-request-id`）——报障时把它交给 ZCode 支持。
 
 | outcome | 含义 |
 |---|---|
@@ -54,7 +54,7 @@ ZCode 的领取被阿里云验证码守着。插件照 ZCode 客户端自己的�
 | `done` | 今天已经领过（1003） |
 | `inactive` | 现在没有可领的计划，半小时后再问（计划常在白天才投放） |
 | `captcha` | 安全验证过不去（没有可用浏览器 / 要人工），去 ZCode App 里领 |
-| `ineligible` | 这个计划此刻不对这个账号开放（1004），或今日名额已用完（1005，按 `data.plan.ends_at` 再问） |
+| `ineligible` | 这个计划此刻不对这个账号开放（1004，也可能是我方版本被拒），或今日名额已用完（1005，按 `data.plan.ends_at` 再问） |
 | `failed` | 读不到或限流（3002）：按厂商的 `Retry-After` 挂起（没有就从 30 分钟翻倍，最多 6 小时） |
 
 ---
@@ -81,7 +81,7 @@ ZCode 的领取被阿里云验证码守着。插件照 ZCode 客户端自己的�
 magpie plugin add github:morning-start/magpie-zcode
 
 # 指定版本：要等仓库把 v* tag 推上去（目前还没有，见维护台账的发布门）
-# magpie plugin add github:morning-start/magpie-zcode#v0.2.0
+# magpie plugin add github:morning-start/magpie-zcode#v0.2.1
 ```
 
 装完确认：
