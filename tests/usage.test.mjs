@@ -210,8 +210,9 @@ test("ZCode's Start Plan: its buckets, each for its models", async () => {
     period_start: now, period_end: now + 7 * 86400 }]
   expect((await usage(auth)).windows).toEqual([{ name: "GLM-5-Turbo", used: 25, display: "50 / 200", amount: 50, limit: 200, span: 7 * 86400, models: ["GLM-5-Turbo", "GLM-5-Turbo-Trial"] }])
 
-  // its token run out
-  expect(await usage(oauth({ site: "zai", jwt: jwt(now - 60) }))).toEqual({ signIn: "kept", error: "ZCode's sign-in has expired; sign in to ZCode again (or add the account again in magpie)" })
+  // its token run out: the Start Plan has no renewal, so the account is
+  // signed out (magpie asks for a new sign-in) instead of kept
+  expect(await usage(oauth({ site: "zai", jwt: jwt(now - 60) }))).toEqual({ signIn: "expired", error: "ZCode's sign-in has expired; sign in to ZCode again (or add the account again in magpie)" })
 })
 
 // customer-package-reset/list?targetType=PERSONAL as the reporter of
@@ -323,9 +324,9 @@ test("a team seat: the team plan's windows, name, end and resets, its key found 
 
 test("Z.ai's refusals are the card's error", async () => {
   serve(() => new Response("", { status: 401 }))
-  expect(await usage(oauth({ site: "zai", key: "k" }))).toEqual({ signIn: "kept", error: "Unauthorized" })
+  expect(await usage(oauth({ site: "zai", key: "k" }))).toEqual({ signIn: "expired", error: "Unauthorized" })
   serve(() => new Response(JSON.stringify({ code: 1001, msg: "Authorization Token非法" }), { status: 401 }))
-  expect(await usage(oauth({ site: "zai", key: "k" }))).toEqual({ signIn: "kept", error: "Authorization Token非法 (401, code 1001)" })
+  expect(await usage(oauth({ site: "zai", key: "k" }))).toEqual({ signIn: "expired", error: "Authorization Token非法 (401, code 1001)" })
   serve(() => new Response(JSON.stringify({ code: 500, msg: "" })))
   expect(await usage(oauth({ site: "zai", key: "k" }))).toEqual({ signIn: "kept", error: "error 500" })
   expect(await usage(undefined)).toEqual({ signIn: "kept", error: "not signed in" })
@@ -350,7 +351,7 @@ test("the saved plan stays on the card when the reply has no level, a team detai
   expect((await usage(oauth(team))).plan).toBe("GLM Coding Team Pro")
 
   serve(() => new Response("", { status: 401 }))
-  expect(await usage(oauth({ site: "zai", key: "k", plan: "GLM Coding Max" }))).toEqual({ signIn: "kept", plan: "GLM Coding Max", error: "Unauthorized" })
+  expect(await usage(oauth({ site: "zai", key: "k", plan: "GLM Coding Max" }))).toEqual({ signIn: "expired", plan: "GLM Coding Max", error: "Unauthorized" })
 })
 
 // the built-in left a limit ZCode's config doesn't name at 0

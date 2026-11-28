@@ -49,7 +49,7 @@ import {
   searchless,
   searchNamed,
 } from "./start.mjs"
-import { kept, spentUp, spentSaid } from "./answer.mjs"
+import { kept, spentUp, spentSaid, signInLost } from "./answer.mjs"
 import { modelOf } from "./catalog.mjs"
 
 /**
@@ -85,7 +85,10 @@ export function createLoader({ client, magpie, options } = {}) {
     async function serve(input, init, own) {
       const auth = await getAuth()
       const s = await located(stateOf(auth))
-      if (!s) throw new Error("not signed in to ZCode")
+      // nothing to send with: a 401 that marks the account signed out, not a
+      // thrown error (the host reads a throw as a transport failure and keeps
+      // the account as it was — see signInLost)
+      if (!s) return signInLost("not signed in to ZCode; sign in again")
       // the account a Start Plan slot belongs to: its user id, which a
       // renewed session keeps, before the key or session itself
       const gateKey = String(auth?.uid || auth?.accountId || holdKey(s))
@@ -223,8 +226,10 @@ export function createLoader({ client, magpie, options } = {}) {
         if (busyHeld()) return kept(busyHeldAnswer())
       }
       if (start) {
-        if (jwtExpired(s.jwt)) throw new Error(EXPIRED)
-        if (!s.jwt) throw new Error("ZCode's sign-in has no key; sign in again")
+        // the Start Plan's token cannot be renewed: past exp the account is
+        // signed out, and every request would be a 401 from upstream
+        if (jwtExpired(s.jwt)) return signInLost(EXPIRED)
+        if (!s.jwt) return signInLost("ZCode's sign-in has no key; sign in again")
         swap(START_BASE)
         // the Start Plan is served only to what looks like ZCode's own request
         url = startURL(url)
@@ -239,7 +244,7 @@ export function createLoader({ client, magpie, options } = {}) {
           h.delete("content-length")
         }
       } else {
-        if (!key) throw new Error("ZCode's sign-in has no key; sign in again")
+        if (!key) return signInLost("ZCode's sign-in has no key; sign in again")
         swap(s.base)
         // a Messages request names the device, as ZCode's does (#387);
         // count_tokens and other paths ZCode never sends go as they are

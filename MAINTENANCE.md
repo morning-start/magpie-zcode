@@ -9,17 +9,17 @@
 |---|---|
 | 仓库 | `morning-start/magpie-zcode` |
 | npm 包名 | `magpie-zcode`（**尚未发布**；用户走 git 源安装） |
-| 当前版本 | `0.2.2` |
+| 当前版本 | `0.2.3` |
 | 定位 | magpie 供应商插件：像 ZCode 客户端那样登录 Z.ai / 智谱的 GLM Coding Plan（个人 / 团队席位 / 免费 Start Plan），把 GLM 模型按 Anthropic Messages 接进 magpie，并每日领取 ZCode 的赠送计划 |
 | 代码形态 | `index.mjs` 只装配钩子；`src/` 46 个模块（ZCode 域 + 模板通用层） |
 
 ## 二、当前状态（2026-11-28）
 
 ```text
-分支        feat/docs-consolidation（文档收口，待合并）
-版本        0.2.2（行为无变化：只删/并文档与只为旧文档服务的脚本）
-tag/Release v0.2.1 已打 tag 并发布；v0.1.2 / v0.2.0 已补 tag；v0.2.2 合并后再发
-CI          main 上 check 通过；v0.2.1 的 release 跑只挂在 npm 一步（缺 NPM_TOKEN）
+分支        feat/expired-signin（登录失效按 magpie 契约标 expired，待合并）
+版本        0.2.3
+tag/Release v0.2.2 已打 tag 并发布；v0.2.1 / v0.2.0 / v0.1.2 也都有 tag；v0.2.3 合并后再发
+CI          main 上 check 通过；从 v0.2.1 起 release 跑都只挂在 npm 一步（缺 NPM_TOKEN）
 npm         未发布：本机 npm 未登录（且默认 registry 是腾讯镜像），仓库也没有 NPM_TOKEN secret
 ```
 
@@ -29,11 +29,11 @@ npm         未发布：本机 npm 未登录（且默认 registry 是腾讯镜�
 | 资产 | 数量 |
 |---|---:|
 | `src/` 模块 | 46 个（ZCode 域 + 模板通用层） |
-| `tests/` | 46 个 / 576 条（`node --test` 全过） |
+| `tests/` | 46 个 / 577 条（`node --test` 全过） |
 
 已验证：
 
-- `node --test`：576 通过 / 0 失败；
+- `node --test`：577 通过 / 0 失败；
 - `node scripts/check.mjs`：45 通过 / 0 警告 / 0 失败；
 - `check-docs`、`check-error-codes`、`check-ua`、`privacy-scan`：全部退出 0；
 - `npm pack --dry-run`：通过。

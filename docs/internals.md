@@ -72,6 +72,10 @@ Claude Code 的 `ToolSearch` 会以 `ToolSearchTool` 发出去（否则计划端
 - **模型条目**：`capabilities.input.image` 必须写成布尔值 —— 省略等于「厂商未表态」，magpie
   会拿同名模型在别家的记录投票补，于是 text-only 模型被当成能收图；`free: true` 只给厂商
   自己声明免费的模型，`rate: 0` 的意思是「没给倍率」，不是免费。
+- **登录失效要标 `expired`**：Start Plan 的 token 不能续期，过了 `exp` 之后额度卡、模型列表、
+  请求三条路都必须说 `signIn: "expired"` / `X-Magpie-Sign-In: expired`（请求本身回 401，
+  **不要**抛普通 Error —— 宿主会把它当传输失败，账号保持「已登录」，每次请求都失败）。
+  模型不可用仍然是 403 / 404；只有真的登录失效才用 401。
 - **请求本身**：插件不要读流（把 `Response` 原样交回）；`authorize()` 立刻返回，网络请求在
   `auth.loader` 里做；出站 `fetch` 显式带官方客户端 UA（`npm run check:ua` 会卡）。
 

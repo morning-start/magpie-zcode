@@ -81,7 +81,7 @@ ZCode 的领取被阿里云验证码守着。插件照 ZCode 客户端自己的�
 magpie plugin add github:morning-start/magpie-zcode
 
 # 钉住某一版（tag 已推）
-# magpie plugin add github:morning-start/magpie-zcode#v0.2.2
+# magpie plugin add github:morning-start/magpie-zcode#v0.2.3
 ```
 
 装完确认：

@@ -46,10 +46,13 @@ test("other answers go as they came, the account kept", async () => {
   }
 })
 
-test("a Start Plan sign-in past its end fails as errZCodeExpired", async () => {
+test("a Start Plan sign-in past its end answers 401 with the expired mark", async () => {
   const s = { site: "zai", jwt: jwt(Math.floor(Date.now() / 1000) - 60) }
   const auth = { type: "oauth", access: s.jwt, refresh: JSON.stringify(s), expires: 0 }
-  await expect(send(auth, () => new Response(""))).rejects.toThrow("ZCode's sign-in has expired; sign in to ZCode again (or add the account again in magpie)")
+  const res = await send(auth, () => new Response(""))
+  expect(res.status).toBe(401)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  expect((await res.json()).error.message).toContain("ZCode's sign-in has expired")
 })
 
 // rtbeilin (X, 10-24): a key whose account has only ZCode's gift plan is

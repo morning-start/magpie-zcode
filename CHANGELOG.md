@@ -6,6 +6,16 @@
 > 本仓库派生自 [magpie 插件脚手架](https://github.com/MYCF711/magpie-plugin-scaffold)（模板历史停在 0.3.12），
 > 插件自己的版本从 0.1.0 起算。
 
+## 0.2.3 — 2026-11-28
+
+**登录失效按 magpie 契约标 `expired`，不再假装还登录着**
+
+- Start Plan 的 token 过期、或账号没有 key 时：请求回 **401 + `X-Magpie-Sign-In: expired`**
+  （以前抛普通 Error，宿主当成传输失败，账号一直显示「已登录」而每个请求都失败）；
+  额度卡返回 `signIn: "expired"`，模型列表抛带 `signIn: "expired"` 的错误
+- 额度读取遇到上游 **401** 也按登录失效处理（key 或会话被拒），不再一律标 `kept`
+- 模型列表在没有登录态时回退到 `provider.models` 的兜底，不再可能是 `undefined`
+
 ## 0.2.2 — 2026-11-28
 
 **文档收口：从 19 份收到 7 份，删掉脚手架时代的说明书**

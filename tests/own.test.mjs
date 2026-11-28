@@ -137,10 +137,12 @@ test("an app sign-in for A whose saved session has lapsed, with ZCode on B, says
   }
   const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
   const opts = await hooks.auth.loader(async () => a, { id: "zcode" })
-  const err = await opts
-    .fetch("https://api.z.ai/api/anthropic/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "glm-5.1", messages: [] }) })
-    .then(() => null, (e) => e)
-  expect(err?.message).toContain("sign in")
+  const res = await opts.fetch("https://api.z.ai/api/anthropic/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "glm-5.1", messages: [] }) })
+  // the account is signed out, not a thrown transport error: a 401 with the
+  // header makes magpie ask for a new sign-in
+  expect(res.status).toBe(401)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  expect((await res.json()).error.message).toContain("sign in")
   expect(sent.join("")).not.toContain("jB-live")
 })
 

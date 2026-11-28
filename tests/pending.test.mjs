@@ -224,3 +224,38 @@ test("没有套餐也能登录：只留 ZCode jwt，签到领到福利后就能�
     expect(r.expires).toBeGreaterThan(0)
   }
 })
+
+// ---- magpie 契约：登录失效要说 expired，不是「kept」 -------------------------
+//
+// Start Plan 的 token 不能续期。过了 exp 之后，额度卡、模型列表、请求三条路都必须
+// 明确告诉 magpie「这个账号要重新登录」：请求回 401 + X-Magpie-Sign-In: expired，
+// 而不是抛一个普通 Error（宿主会当传输失败，账号保持「已登录」，每次请求都失败）。
+test("an expired gift sign-in says expired on every hook, not kept", async () => {
+  const dead = oauth({ site: "zai", jwt: jwt(now - 60), device: "d" })
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+
+  // usage: the card carries the reason and the expired mark
+  const u = await hooks.auth.usage(async () => dead, { id: "zcode" })
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toMatch(/sign in/i)
+
+  // models: rejects with signIn expired (a plain throw keeps a dead account listed)
+  let err
+  try {
+    await hooks.provider.models({ models: {} }, { auth: dead })
+  } catch (e) {
+    err = e
+  }
+  expect(err?.signIn).toBe("expired")
+
+  // a request answers 401 with the header instead of throwing
+  const opts = await hooks.auth.loader(async () => dead, { id: "zcode" })
+  const res = await opts.fetch("https://api.z.ai/api/anthropic/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  })
+  expect(res.status).toBe(401)
+  expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+  expect((await res.json()).error.message).toMatch(/expired|sign in/i)
+})
