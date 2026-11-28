@@ -8,6 +8,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { PROVIDER, ZCODE, APP_VERSION, platform, UA } from "./zcode.mjs"
 import { call } from "./zai-call.mjs"
+import { clientHeaders } from "./client-headers.mjs"
 
 // ---- models ----------------------------------------------------------------------
 
@@ -104,13 +105,26 @@ async function remoteConfig() {
 // (/api/v1/client/configs): the provider config's address, and the
 // captcha its claims and requests need (claimNeedsCaptcha). A read that
 // came through is kept for 10 minutes; a failed one is not kept, and
-// throws.
+// throws (a failed **fresh** read falls back to the last good one, so one
+// hiccup doesn't fail the day's check-in). `fresh: true` asks again now — a
+// check-in reads its captcha switch fresh, since the server can turn it on
+// without the version changing, and a stale "off" would post a claim
+// without the proof. A stale "off" only costs a 3007, which the caller
+// already answers as `captcha`.
 let clientCache = null
-async function clientConfigs() {
-  if (clientCache && Date.now() - clientCache.at < 600_000) return clientCache.c
-  const c = await call("GET", `${ZCODE}/api/v1/client/configs?app_version=${APP_VERSION}&platform=${platform()}`, { signal: AbortSignal.timeout(8000) })
-  clientCache = { c, at: Date.now() }
-  return c
+async function clientConfigs({ fresh = false } = {}) {
+  if (!fresh && clientCache && Date.now() - clientCache.at < 600_000) return clientCache.c
+  try {
+    const c = await call("GET", `${ZCODE}/api/v1/client/configs?app_version=${APP_VERSION}&platform=${platform()}`, { signal: AbortSignal.timeout(8000), headers: clientHeaders() })
+    clientCache = { c, at: Date.now() }
+    return c
+  } catch (e) {
+    // a fresh read that failed falls back to the last good one: one hiccup
+    // on this endpoint must not fail the day's check-in. A stale "off" only
+    // costs a 3007, which the caller already answers as `captcha`.
+    if (fresh && clientCache) return clientCache.c
+    throw e
+  }
 }
 // resetClientConfigs is for tests: the next read asks zcode.z.ai again.
 function resetClientConfigs() {

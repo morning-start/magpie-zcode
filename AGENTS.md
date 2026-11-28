@@ -212,6 +212,7 @@ node scripts/app-icon.mjs <installer.exe> --size 256 --out icon.png
 | 文件 | 里面写什么 | 为什么单独拎出来 |
 |---|---|---|
 | [`src/http.mjs`](./src/http.mjs) | `CODES` / `errorResponse` / `errorText` / `retryAfter` / `isLoginBroken` | 统一错误出口与保守登录失效判定；401 模型错误、403 权限/WAF 不杀账号 |
+| [`src/client-headers.mjs`](./src/client-headers.mjs) | `clientHeaders` / `clientLanguage` / `clientTimezone` / `osCategory` / `osVersion` | zcode.z.ai 的客户端指纹头一处定义（Referer / X-Title / release channel / 时区 / OS / 每请求新的 `x-request-id`）；领取链路的 preview、claim、营销 feed、回执、事件上报共用 |
 | [`src/status.mjs`](./src/status.mjs) | `classifyRefusal` / `rewriteRefusal` / `upstreamText` | 只读 400/422 clone；超时→504、暂不可用→503，余额/渠道/模型/限流各自分流；SSE 与 schema 原样放行 |
 | [`src/credential.mjs`](./src/credential.mjs) | `rawCredentialOf` / `fingerprint` / `credentialKindOf` / `uidOf` | 凭据种类只看 cached → metadata → shape；厂商 shape/API 注入，不进通用层 |
 | [`src/oauth-device.mjs`](./src/oauth-device.mjs) | `requestDeviceCode` / `pollDeviceToken` / `refreshAccessToken` | RFC 8628 标准设备码状态机；slow_down +5 秒、总 deadline、abort、刷新不误判失效 |

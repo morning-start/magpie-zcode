@@ -22,6 +22,9 @@
 // 散落到各处就会有人漏带。
 
 import { createHash } from "node:crypto"
+import { readdirSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 
 const PROVIDER_NAME = "智谱 ZCode"
 
@@ -39,11 +42,75 @@ const ZAI_BASE = "https://api.z.ai/api/anthropic"
 const BIGMODEL_BASE = "https://open.bigmodel.cn/api/anthropic"
 const START_BASE = ZCODE + "/api/v1/zcode-plan/anthropic"
 // APP_VERSION is the ZCode this signs in and asks as, on every call. ZCode
-// gates by it: its marketing feed answers empty to an older one (#678),
-// and its Start Plan balance "judges capability by the real app_version"
-// (zaiStartPlanBilling.ts in zai-org/ZCode@a9fe401, 3.17.2).
-const APP_VERSION = "3.17.2"
+// gates by it: its marketing feed answers empty to an older one (#678), and
+// its Start Plan balance "judges capability by the real app_version"
+// (zaiStartPlanBilling.ts in zai-org/ZCode@a9fe401).
+//
+// 4.0.0 is the fallback and the floor: the 4.0.0 client still sends 3.17.2's
+// prompt texts, and a plugin that asks as 3.17.2 is an older client to the
+// claim gates. The installed client's own version wins when its runtime
+// still says (<data>/.zcode/v2/runtime/provider/<platform>/<version>), and
+// ZCODE_APP_VERSION overrides both for a build this cannot read.
+const SEMVER = /^\d+\.\d+\.\d+$/
+const FALLBACK_APP_VERSION = "4.0.0"
+
+// zcodeDataDir is ~/.zcode/v2 unless ZCode moved its data (setting.json's
+// dataBaseDir), the same place own.mjs reads credentials and runtime from.
+function zcodeDataDir() {
+  const home = join(homedir(), ".zcode", "v2")
+  try {
+    const s = JSON.parse(readFileSync(join(home, "setting.json"), "utf8"))
+    const d = typeof s?.dataBaseDir === "string" ? s.dataBaseDir.trim() : ""
+    if (d && isAbsolute(d)) return join(d, ".zcode", "v2")
+  } catch {}
+  return home
+}
+
+const semverNewer = (a, b) => {
+  const x = a.split(".").map(Number)
+  const y = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]
+  return false
+}
+
+// installedAppVersion is the newest runtime the client left at
+// .zcode/v2/runtime/provider/<platform>/<version>, "" when this client keeps
+// its runtime elsewhere (4.0.0 moved it under the app's resources).
+function installedAppVersion(root = join(zcodeDataDir(), "runtime", "provider")) {
+  let platforms = []
+  try {
+    platforms = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return ""
+  }
+  let best = ""
+  for (const p of platforms) {
+    if (!p.isDirectory()) continue
+    let versions = []
+    try {
+      versions = readdirSync(join(root, p.name), { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const v of versions) if (v.isDirectory() && SEMVER.test(v.name) && (!best || semverNewer(v.name, best))) best = v.name
+  }
+  return best
+}
+
+function appVersion() {
+  const forced = String(process.env.ZCODE_APP_VERSION ?? "").trim()
+  if (SEMVER.test(forced)) return forced
+  const installed = installedAppVersion()
+  return installed && semverNewer(installed, FALLBACK_APP_VERSION) ? installed : FALLBACK_APP_VERSION
+}
+const APP_VERSION = appVersion()
 const UA = "ZCode/" + APP_VERSION
+
+// ICON 是插件与供应商卡片的图标，**两处必须一致**：这里给 auth.icon，
+// package.json 的 magpie.icon 给插件列表 —— 缺一份就有地方显示灰方块。
+// 代码里只写这一份，index.mjs 从这里引用（package.json 那份没法引用）。
+const ICON =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjMTQxNTFhIi8+PHRleHQgeD0iNjQiIHk9Ijg2IiBmb250LXNpemU9IjcyIiBmb250LWZhbWlseT0ic3lzdGVtLXVpLHNhbnMtc2VyaWYiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiM0ZDZmZjciIHRleHQtYW5jaG9yPSJtaWRkbGUiPlo8L3RleHQ+PC9zdmc+"
 
 // ZCode's models before its config is read; the Start Plan has all but GLM-5.3.
 const MODELS = [
@@ -148,7 +215,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 
 export {
-  PROVIDER, PROVIDER_NAME, FREE_FIRST, APP_VERSION, UA,
+  PROVIDER, PROVIDER_NAME, FREE_FIRST, APP_VERSION, FALLBACK_APP_VERSION, appVersion, installedAppVersion, UA, ICON,
   ZCODE, ZAI_API, BIGMODEL_API, ZAI_BASE, BIGMODEL_BASE, START_BASE,
   SITES, siteOf, platform, uuid, uuidOf, keyDevice, anyDevice, first,
   STATUS_TEXT, rootOf, isTeam, jwtExpiry, jwtExpired, EXPIRED,

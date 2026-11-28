@@ -18,7 +18,7 @@ import { call, retryAfterMs } from "./zai-call.mjs"
 import { clientConfigs } from "./catalog.mjs"
 import { routes } from "./plan.mjs"
 import { captchaOf, solveCaptchaSerially } from "./captcha.mjs"
-import os from "node:os"
+import { clientHeaders, clientLanguage, clientTimezone, osCategory, osVersion } from "./client-headers.mjs"
 
 // CLAIM_HINT is the claim line's name: a fixed sentence, so magpie
 // translates it with the interface's own language (the plan's name and
@@ -102,6 +102,32 @@ const QUOTA_EXHAUSTED = 1005
 // through forgets it.
 const RATE_LIMITED = 3002
 const RATE_LIMIT_MAX_MS = 6 * 60 * 60_000
+// ZCode 客户端给一次领取的总超时是 25 秒（zac_3 claim.rs 的
+// CLAIM_TIMEOUT_SECS）；读列表与回执更短。没有超时的 fetch 会把一次签到
+// 挂到宿主自己的超时为止，用户看到的是一整天的「签到中」。
+const CLAIM_TIMEOUT_MS = 25_000
+const READ_TIMEOUT_MS = 15_000
+const EVENT_TIMEOUT_MS = 10_000
+
+// CLAIM_FAILURE 是 /billing/claim 的 body code 对应的一句话，照 zac_3
+// claim.rs 的 failure_message 收的：上游不总带 msg（或只带一句中文），
+// 光说「code 1001」用户不知道该怎么办。
+const CLAIM_FAILURE = {
+  1001: "the plan no longer exists",
+  1002: "the event has ended or the plan isn't claimable yet",
+  1004: "this account isn't eligible for the plan",
+  1005: "today's claim quota is used up",
+  3001: "the claim's parameters were wrong",
+  3007: "the security check failed",
+  [401]: "sign in again before claiming",
+}
+// claimWhy says a failed claim as the code means it, and keeps the server's
+// own wording beside it when it adds anything (a localized message, a detail).
+function claimWhy(code, msg, status) {
+  const base = CLAIM_FAILURE[code] ?? (msg || "error")
+  const said = msg && msg !== base ? `${base}: ${msg}` : base
+  return Number.isFinite(code) ? `${said} (HTTP ${status}, code ${code})` : `${said} (HTTP ${status})`
+}
 const rateWait = new Map() // s.key -> { ms, until, message }: the hold this account is under
 // resetRateWait is for tests: it forgets the holds, and with `expire` it
 // back-dates them, standing where the wait has passed. The plugin itself
@@ -157,10 +183,25 @@ function claimNeedsCaptcha(c) {
 // passed here (no Chromium on the machine, or a config with no scene): the
 // plans are named, and the one right action is the app.
 const CAPTCHA_CLAIM = "claim it in the ZCode app: ZCode asks its security check before a claim, and this machine can't pass it"
+// CAPTCHA_MANUAL is said when the check needs a person: the plugin already
+// opened a window on the screen for it (src/captcha.mjs 的第二轮）—— 用户在
+// 那个窗口里点完，插件就接着领；没点完就自己去 App 领。
+const CAPTCHA_MANUAL = "ZCode's security check needs a person: finish it in the verification window that opened, or claim it in the ZCode app"
 // CAPTCHA_TIMEOUT_MS is the whole solve's cap (browser start, page, the
 // traceless wait). A check-in that hangs past it is a failed one, not a
 // stuck account.
 const CAPTCHA_TIMEOUT_MS = 45_000
+// MAX_CLAIM_ROUNDS bounds the fresh look after a claim: claiming one plan can
+// unlock the day's next one, and "签到的时候，自动领取所有福利" means the next
+// one is claimed in the same check-in, not half an hour later. Three looks
+// cover a day's campaign; every round stops on a 3012 block, a captcha that
+// cannot be solved, or a re-read that is rate limited.
+const MAX_CLAIM_ROUNDS = 3
+// REREAD_TIMEOUT_MS is the timeout of the re-read after a claim (the one
+// that looks for the plan a claim unlocked): it is a re-read, not the day's
+// first look, so it waits less — a sign-in must not outlast magpie's own
+// deadline (it is the one thing that makes the whole host time out).
+const REREAD_TIMEOUT_MS = 8_000
 // captchaSolver makes the proof a claim with security on posts; it is
 // src/captcha.mjs's browser run, and setCaptchaSolver swaps it for tests
 // (a real browser is no part of a unit test).
@@ -169,32 +210,101 @@ function setCaptchaSolver(fn) {
   captchaSolver = typeof fn === "function" ? fn : solveCaptchaSerially
 }
 
+// backgroundClaim posts the claim once the person has finished the security
+// check: the check-in has already answered (it must not wait for a human,
+// magpie's own deadline is shorter than a person's), so the claim goes out
+// in the background and the next card read sees the plan.
+async function backgroundClaim(s, p, pending) {
+  try {
+    const proof = await pending
+    const one = await claimOne(s, p.plan_id, proof)
+    if (one.outcome === "claimed" || one.outcome === "done") await confirmPlan(s, p)
+    // the plan is live now: the next request routes to it
+    if (one.outcome === "claimed") routes.delete((s.key ?? "") + "\0" + (s.jwt ?? ""))
+  } catch (e) {
+    console.error("[zcode] the claim after the security check failed:", e?.message ?? String(e))
+  }
+}
+
 // The marketing feed and the claim are gated on the client's version:
 // under an older version's header the feed answers empty (11-03, #678:
-// the day's banner showed for 3.17.2 and for no older one), so they go,
-// as every call does, as the current client (APP_VERSION) sends them.
-const marketingHeaders = () => ({ "X-ZCode-App-Version": APP_VERSION, "X-Platform": platform(), "X-Client-Language": clientLanguage() })
+// the day's banner showed for 3.17.2 and for no older one). They carry the
+// whole client fingerprint ZCode's own app sends (client-headers.mjs,
+// zac_3's zai_headers_with_version), not only the version: the claim gate
+// and the risk control read the same set of headers.
+const marketingHeaders = clientHeaders
 
+// planTime reads a claim's data.plan.<key> (seconds) as an ISO time: a
+// 1005's wait ends at ends_at, and a claim that landed says when the
+// plan's allowance starts and stops, as zac_3's ClaimOutcome carries
+// starts_at / ends_at into its result (claim.rs / lib.rs).
+function planTime(env, key) {
+  const s = Number(env?.data?.plan?.[key])
+  return Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : undefined
+}
+const endsAt = (env) => planTime(env, "ends_at")
+
+// ---- what a plan grants ------------------------------------------------------------
+// A preview plan carries its grants in entitlements: the token allowance a
+// claim gives, with its own name ("GLM-5.3"), unit and period. zac_3 reads
+// them the same way (claim.rs's parse_plan) and shows them in its claim
+// strip; here they go in the check-in's message, so the user sees what the
+// day's claim was worth instead of only its name.
+const PERIOD = { daily: "daily", weekly: "weekly", monthly: "monthly", one_time: "one-time", oneTime: "one-time" }
+const fmtTokens = (n) => {
+  const v = Number(n)
+  if (!Number.isFinite(v) || v <= 0) return ""
+  const [unit, suffix] = v >= 1e9 ? [1e9, "B"] : v >= 1e6 ? [1e6, "M"] : v >= 1e3 ? [1e3, "K"] : [1, ""]
+  return `${Math.round((v / unit) * 10) / 10}${suffix}`
+}
+// grantItems are a plan's token grants: the model_usage / token
+// entitlements with a name (zac_3's parse_plan filter), snake or camel
+// case. Anything else is no grant and is left out, not guessed.
+function grantItems(p) {
+  // a plan previewPlans already normalized carries its parsed grants; a raw
+  // preview plan carries entitlements
+  if (Array.isArray(p?.grants)) return p.grants
+  const a = p?.entitlements
+  if (!Array.isArray(a)) return []
+  const out = []
+  for (const e of a) {
+    if (!e || typeof e !== "object" || Array.isArray(e)) continue
+    if (String(e.meter ?? "") !== "model_usage") continue
+    if (String(e.unit_type ?? e.unitType ?? "") !== "token") continue
+    const name = String(e.show_name ?? e.showName ?? "").trim()
+    if (!name) continue
+    const units = Number(e.grant_units ?? e.grantUnits)
+    out.push({ name, units: Number.isFinite(units) ? units : 0, period: String(e.period ?? "one_time").trim() })
+  }
+  return out
+}
+// grantText says a plan's first grant in one line: "GLM-5.3, 500M tokens,
+// one-time". Empty when the plan names none.
+function grantText(p) {
+  const g = grantItems(p)[0]
+  if (!g) return ""
+  const amount = fmtTokens(g.units)
+  return [g.name, amount ? `${amount} tokens` : "", PERIOD[g.period] ?? g.period].filter(Boolean).join(", ")
+}
 // claimOne asks /billing/claim for one plan and says what its body says:
 // "claimed" (code 0), "done" (code 1003, claimed before), "captcha" (the
 // claim wants the app's captcha), else "failed" with why. Only a body
 // that reads decides: an HTTP error without one, or text that isn't
-// JSON, is failed (unknown), never claimed. Only the code is read (#503
-// has a real code 0 reply, "Plan claimed successfully.").
+// JSON, is failed (unknown), never claimed. The code decides (#503 has a
+// real code 0 reply, "Plan claimed successfully."); a claim that landed
+// also names data.plan's starts_at / ends_at, which its result carries.
 //
 // `proof` is the Aliyun captcha parameter (src/captcha.mjs), or null
 // when ZCode's configs say claims go without one: it goes in
 // X-Aliyun-Captcha-Verify-Param, and its region in
 // X-Aliyun-Captcha-Verify-Region, as the ZCode client sends them
 // (zcode-switch's submit_claim).
-// endsAt reads a claim's data.plan.ends_at (seconds) as an ISO time: a
-// 1005's wait ends there, and the card says when the plan's allowance
-// starts and stops (data.plan.starts_at / ends_at).
-const endsAt = (env) => {
-  const s = Number(env?.data?.plan?.ends_at)
-  return Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : undefined
-}
 async function claimOne(s, planID, proof = null) {
+  // trimmed as the ZCode client trims them (zac_3's submit_claim): a
+  // whitespace-only param is no proof, and a header padded with spaces is
+  // one ZCode answers 3007 to
+  const proofParam = proof?.param == null ? "" : String(proof.param).trim()
+  const proofRegion = proof?.region == null ? "" : String(proof.region).trim()
   let res, text
   try {
     res = await fetch(`${ZCODE}/api/v1/zcode-plan/billing/claim`, {
@@ -205,12 +315,13 @@ async function claimOne(s, planID, proof = null) {
         "User-Agent": UA,
         Authorization: "Bearer " + s.jwt,
         "X-Device-Mid": deviceOf(s),
-        ...(proof?.param
-          ? { "X-Aliyun-Captcha-Verify-Param": proof.param, ...(proof.region ? { "X-Aliyun-Captcha-Verify-Region": proof.region } : {}) }
+        ...(proofParam
+          ? { "X-Aliyun-Captcha-Verify-Param": proofParam, ...(proofRegion ? { "X-Aliyun-Captcha-Verify-Region": proofRegion } : {}) }
           : {}),
         ...marketingHeaders(),
       },
       body: JSON.stringify({ plan_id: planID }),
+      signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
     })
     text = await res.text()
   } catch (e) {
@@ -224,17 +335,17 @@ async function claimOne(s, planID, proof = null) {
   const msg = typeof env?.msg === "string" ? env.msg : ""
   // a rate limit is no claim: it is said as one, and carries how long to wait
   if (res.status === 429 || code === RATE_LIMITED) return { outcome: "failed", why: `${msg || STATUS_TEXT[429]} (HTTP ${res.status}${Number.isFinite(code) ? `, code ${code}` : ""})`, rate: retryAfterMs(res) }
-  if (code === CAPTCHA || CAPTCHA_WORDS.test(msg)) return { outcome: "captcha", why: msg || `code ${code}` }
+  if (code === CAPTCHA || CAPTCHA_WORDS.test(msg)) return { outcome: "captcha", why: msg || CLAIM_FAILURE[CAPTCHA] }
   // 3012 不是这一个 plan 的失败，是账号被风控：文案说清冷却与「别连续重试」，
   // 并打上 blocked 让 claimDaily 短路（见 UNUSUAL_ACTIVITY）。放在 3007 之后、
   // 1003 之前，与上游 toClaimOutcome 的分支顺序一致。
   if (code === UNUSUAL_ACTIVITY) return { outcome: "failed", why: UNUSUAL_ACTIVITY_CLAIM, blocked: true }
   if (code === CLAIMED_ALREADY) return { outcome: "done" }
-  if (code === QUOTA_EXHAUSTED) return { outcome: "ineligible", why: msg || `code ${code}`, until: endsAt(env) }
-  if (code === NOT_ELIGIBLE) return { outcome: "ineligible", why: msg || `code ${code}` }
-  if (code === 0 && res.ok) return { outcome: "claimed" }
+  if (code === QUOTA_EXHAUSTED) return { outcome: "ineligible", why: msg || CLAIM_FAILURE[QUOTA_EXHAUSTED], until: endsAt(env) }
+  if (code === NOT_ELIGIBLE) return { outcome: "ineligible", why: msg || CLAIM_FAILURE[NOT_ELIGIBLE] }
+  if (code === 0 && res.ok) return { outcome: "claimed", startsAt: planTime(env, "starts_at"), endsAt: planTime(env, "ends_at") }
   if (!Number.isFinite(code)) return { outcome: "failed", why: `HTTP ${res.status}, unreadable reply ${String(text ?? "").trim().slice(0, 120) || "(empty)"}` }
-  return { outcome: "failed", why: `${msg || "error"} (HTTP ${res.status}, code ${code})` }
+  return { outcome: "failed", why: claimWhy(code, msg, res.status) }
 }
 
 // TOUCH is ZCode's marketing feed: the ZCode app's claim banners come
@@ -284,16 +395,6 @@ const ACTIVATION_EVENTS = ["app_launch", "app_daily_active"]
 // check-in asks once, never seq 0..8 in a row (plugins#676), and a banner
 // seen at one seq and not another is a delivery arriving later.
 let touchSeq = 0
-// clientLanguage is the language ZCode names to marketing/touch: zh-CN or
-// en-US, its two UI languages, never another (marketingTouchService's
-// localeSchema), so a computer set to zh-Hans-CN or en-GB asks as ZCode does.
-const clientLanguage = () => {
-  let l = ""
-  try {
-    l = Intl.DateTimeFormat().resolvedOptions().locale || ""
-  } catch {}
-  return /^zh\b/i.test(l) ? "zh-CN" : "en-US"
-}
 // deviceOf is the machine id an account's calls carry: the sign-in's saved
 // device, or — a key-only sign-in, which has none — a UUID made from the
 // key, the same one on every start. One account, one id: ZCode's server
@@ -301,26 +402,6 @@ const clientLanguage = () => {
 // other's plans (zcode-switch gives each account its own virtual mid for
 // exactly this reason, store.rs's ensure_virtual_device_mid).
 const deviceOf = (s) => s.device || keyDevice(s.key || s.jwt || "")
-// clientTimezone is the IANA zone ZCode's event report names. It is not
-// read for anything else, and an unknown zone is still a value the report
-// takes, so a broken Intl is no reason to fail the check-in.
-const clientTimezone = () => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-  } catch {
-    return "UTC"
-  }
-}
-// osCategory is ZCode's own name for the OS in its event report:
-// windows / macos / linux, not Node's win32 / darwin / linux.
-const osCategory = () => (process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux")
-const osVersion = () => {
-  try {
-    return os.release()
-  } catch {
-    return ""
-  }
-}
 
 // touchPlans is the plans marketing/touch's deliveries offer to claim:
 // [{plan_id, name, campaign_id?}], [] for a feed with no deliveries,
@@ -352,10 +433,10 @@ function touchPlans(d) {
 }
 
 // previewPlans is the plans billing/preview offers to claim:
-// [{plan_id, name, priority}], [] for a reply naming no plan, null for one
-// that doesn't read. Only plan_id, name and priority are read: the amount
-// the preview also carries is no part of auth.checkin's answer (magpie's
-// window, not this hook, counts allowance), and an unread reply is
+// [{plan_id, name, priority, grants}], [] for a reply naming no plan, null
+// for one that doesn't read. plan_id / name / priority place the plan;
+// grants carries the token allowance it gives, only for the check-in's
+// message (magpie's window still counts allowance). An unread reply is
 // unknown, never none.
 //
 // The list keeps ZCode's own priority, highest first: the app shows the
@@ -372,7 +453,14 @@ function previewPlans(d) {
     if (!p || typeof p !== "object" || Array.isArray(p)) continue
     if (typeof p.plan_id !== "string" || !p.plan_id.trim()) continue
     const priority = Number(p.priority)
-    out.push({ plan_id: p.plan_id.trim(), name: first(p.name, p.plan_id.trim()), priority: Number.isFinite(priority) ? priority : 0 })
+    out.push({
+      plan_id: p.plan_id.trim(),
+      name: first(p.name, p.plan_id.trim()),
+      priority: Number.isFinite(priority) ? priority : 0,
+      // the token allowance the plan gives, for the check-in's message
+      // (grantText); a plan that names none carries an empty list
+      grants: grantItems(p),
+    })
   }
   // highest priority first; same priority keeps ZCode's own list order
   // (Array.sort is stable), which is the order the app shows them in
@@ -401,7 +489,7 @@ function previewPlans(d) {
 // (claimHint), which names the app's banners — a preview gift plan has no
 // banner to name, and a card read stays a read of the feed (a card read
 // posts no preview request; tests/usage.test.mjs pins it).
-async function toClaim(s, { preview: withPreview = true } = {}) {
+async function toClaim(s, { preview: withPreview = true, timeoutMs = READ_TIMEOUT_MS } = {}) {
   const plans = [], unread = []
   let rate = null
   const add = (p) => {
@@ -429,8 +517,8 @@ async function toClaim(s, { preview: withPreview = true } = {}) {
     }
     got.forEach(add)
   }
-  if (withPreview) await read("the plan list", () => call("GET", `${ZCODE}${PREVIEW}?app_version=${APP_VERSION}&platform=${platform()}`, { auth: "Bearer " + s.jwt, device: deviceOf(s), headers: marketingHeaders() }).then(previewPlans))
-  await read("the marketing feed", () => call("GET", `${ZCODE}${TOUCH}?seq=${touchSeq++}`, { auth: "Bearer " + s.jwt, device: deviceOf(s), headers: marketingHeaders() }).then(touchPlans))
+  if (withPreview) await read("the plan list", () => call("GET", `${ZCODE}${PREVIEW}?app_version=${APP_VERSION}&platform=${platform()}`, { auth: "Bearer " + s.jwt, device: deviceOf(s), headers: marketingHeaders(), signal: AbortSignal.timeout(timeoutMs) }).then(previewPlans))
+  await read("the marketing feed", () => call("GET", `${ZCODE}${TOUCH}?seq=${touchSeq++}`, { auth: "Bearer " + s.jwt, device: deviceOf(s), headers: marketingHeaders(), signal: AbortSignal.timeout(timeoutMs) }).then(touchPlans))
   return { plans, unread, rate }
 }
 
@@ -443,10 +531,15 @@ async function toClaim(s, { preview: withPreview = true } = {}) {
 // 用户以为签到坏了"; the events are idempotent, the server deduping by
 // device_mid and date, so every ask may report them).
 //
-// A report that fails is **not** the check-in's failure: it is reported
-// again on the next ask, and a failed report must never turn a claim into
-// a failed one — so each event is its own try, and nothing is said about
-// it.
+// A report that fails is **not** the check-in's failure while a plan is
+// there to claim: it is reported again on the next ask, and a failed
+// report must never turn a claim into a failed one — so each event is its
+// own try. When **no list names a plan**, however, it may be why the lists
+// were empty (ZCode hands the day's plans out by these events): the caller
+// names it on the inactive card instead of a bare "nothing to claim
+// today", as zac_3's claim_refresh returns activation_error beside the
+// plans. The outcome stays inactive: the next ask half an hour later
+// retries the report either way.
 //
 // The body is ZCode's own event schema, field for field: the app's
 // reportActivationEvent (zcode-switch's claim.rs activation_event_body).
@@ -459,11 +552,13 @@ async function toClaim(s, { preview: withPreview = true } = {}) {
 // (windows / macos / linux), not the way Node does.
 async function reportActivation(s) {
   const device = deviceOf(s)
+  const failed = []
   for (const event of ACTIVATION_EVENTS) {
     try {
       await call("POST", `${ZCODE}${EVENT_REPORT}`, {
         device,
         headers: marketingHeaders(),
+        signal: AbortSignal.timeout(EVENT_TIMEOUT_MS),
         body: {
           event_id: uuid(),
           client_timezone: clientTimezone(),
@@ -483,8 +578,11 @@ async function reportActivation(s) {
           marketing_params: "{}",
         },
       })
-    } catch {}
+    } catch (e) {
+      failed.push(`${event}: ${e?.message ?? String(e)}`)
+    }
   }
+  return failed
 }
 
 // confirmPlan takes the marketing feed's receipt for a plan that was
@@ -508,6 +606,7 @@ async function confirmPlan(s, p) {
       auth: "Bearer " + s.jwt,
       device: s.device,
       headers: marketingHeaders(),
+      signal: AbortSignal.timeout(EVENT_TIMEOUT_MS),
       body: { campaign_id: p.campaign_id, action_type: "confirm" },
     })
     return true
@@ -584,7 +683,7 @@ async function claimDaily(s) {
   // the client's activity, before the plans are asked for: without it the
   // preview answers an empty list and the check-in says "nothing to claim"
   // on a day ZCode has a plan (reportActivation)
-  await reportActivation(s)
+  const reportFailed = await reportActivation(s)
   const { plans, unread, rate = null } = await toClaim(s)
   // a rate-limited read: held here until the wait is over
   if (rate !== null) {
@@ -596,9 +695,16 @@ async function claimDaily(s) {
   // waits longer each time (see noteRateLimit)
   if (!plans.length) {
     rateWait.delete(holdKey(s))
-    return unread.length
-      ? { outcome: "failed", message: unread.join("; ") }
-      : { outcome: "inactive", message: NO_PLAN_TODAY, until: recheck() }
+    if (unread.length) return { outcome: "failed", message: unread.join("; ") }
+    // A report that didn't land may be why the lists are empty. It is not
+    // a failed check-in (the existing contract: a report failure only
+    // degrades, it never turns the day's answer into a failure), but it is
+    // named on the inactive card — otherwise "nothing to claim today"
+    // hides a report that never arrived.
+    const why = reportFailed.length
+      ? `${NO_PLAN_TODAY}; the activity report its plans are handed out by failed, so one may still be on its way: ${reportFailed.join("; ")}`
+      : NO_PLAN_TODAY
+    return { outcome: "inactive", message: why, until: recheck() }
   }
   // ZCode's security check for claims, read before any is posted: its
   // client/configs says whether claims want one (captchaOf). When they do,
@@ -612,7 +718,7 @@ async function claimDaily(s) {
   // account keeps its sign-in.
   let captcha
   try {
-    captcha = captchaOf(await clientConfigs())
+    captcha = captchaOf(await clientConfigs({ fresh: true }))
   } catch (e) {
     rateWait.delete(holdKey(s))
     return { outcome: "failed", message: [...plans.map((p) => `${p.name}: not claimed, ZCode's security check for claims can't be read`), `ZCode's client config: ${e?.message ?? String(e)}`, ...unread].join("; ") }
@@ -626,38 +732,83 @@ async function claimDaily(s) {
     return { outcome: "captcha", message: plans.map((p) => `${p.name}: ${CAPTCHA_CLAIM}`).join("; ") }
   }
   const got = []
-  for (const p of plans) {
-    let proof = null
-    if (captcha.enabled) {
-      try {
-        proof = await captchaSolver({ sceneId: captcha.sceneId, region: captcha.region, prefix: captcha.prefix, timeoutMs: CAPTCHA_TIMEOUT_MS })
-      } catch (e) {
-        // the check wants a person, or this machine can't run it: the
-        // plan stays unclaimed, and the rest are not posted either (a
-        // claim without the proof is a 3007 the account pays for). The
-        // why is the failure alone — `said` adds the one right action.
-        got.push({ name: p.name, outcome: "captcha", why: e?.message ?? String(e) })
+  const seen = new Set()
+  const unreadAfter = []
+  let pending = plans
+  for (let round = 0; round < MAX_CLAIM_ROUNDS; round++) {
+    const fresh = pending.filter((p) => !seen.has(p.plan_id))
+    if (!fresh.length) break
+    let blocked = false
+    let stopped = false
+    for (const p of fresh) {
+      seen.add(p.plan_id)
+      let proof = null
+      if (captcha.enabled) {
+        try {
+          proof = await captchaSolver({ sceneId: captcha.sceneId, region: captcha.region, prefix: captcha.prefix, timeoutMs: CAPTCHA_TIMEOUT_MS })
+        } catch (e) {
+          // the check wants a person, or this machine can't run it: the
+          // plan stays unclaimed, and the rest are not posted either (a
+          // claim without the proof is a 3007 the account pays for). The
+          // why names the one right action — the window the plugin opened,
+          // or the app.
+          if (e?.pending) {
+            // 窗口开着，人还没点完：签到不等他（magpie 的期限不等），把领取
+            // 放到后台 —— 他点完的那一刻，福利就领到了。
+            void backgroundClaim(s, p, e.pending)
+            got.push({ name: p.name, outcome: "captcha", why: `${CAPTCHA_MANUAL} (the window is open on your screen; the claim goes out as soon as you finish it)` })
+          } else {
+            got.push({ name: p.name, outcome: "captcha", why: `${CAPTCHA_MANUAL} (${e?.message ?? String(e)})` })
+          }
+          stopped = true
+          break
+        }
+        // a solver that resolves empty is the same as none: never post a
+        // claim ZCode will answer 3007 (zac_3's submit_claim refuses an
+        // empty captcha param for the same reason)
+        if (!String(proof?.param ?? "").trim()) {
+          got.push({ name: p.name, outcome: "captcha", why: `${CAPTCHA_MANUAL} (the security check returned no parameter)` })
+          stopped = true
+          break
+        }
+      }
+      const one = { name: p.name, grant: grantText(p), ...(await claimOne(s, p.plan_id, proof)) }
+      got.push(one)
+      // the campaign's receipt, for a plan that was claimed or had been —
+      // never for one that failed (confirmPlan)
+      if (one.outcome === "claimed" || one.outcome === "done") await confirmPlan(s, p)
+      // 3012 is the account's, not one plan's: posting the plans after it
+      // is what raises the cooldown from 30 minutes to 24 hours or a block
+      // (see UNUSUAL_ACTIVITY), so the rest are skipped, not failed
+      if (one.blocked) {
+        blocked = true
         break
       }
     }
-    const one = { name: p.name, ...(await claimOne(s, p.plan_id, proof)) }
-    got.push(one)
-    // the campaign's receipt, for a plan that was claimed or had been —
-    // never for one that failed (confirmPlan)
-    if (one.outcome === "claimed" || one.outcome === "done") await confirmPlan(s, p)
-    // 3012 is the account's, not one plan's: posting the plans after it
-    // is what raises the cooldown from 30 minutes to 24 hours or a block
-    // (see UNUSUAL_ACTIVITY), so the rest are skipped, not failed
-    if (one.blocked) break
+    if (blocked || stopped) break
+    // A claim can unlock the day's next plan. Ask again and claim what is
+    // new; a list that names only the plans already tried is the end. A
+    // re-read that fails or is rate limited does not undo the claims just
+    // made — it is named after them.
+    const settled = got.some((g) => g.outcome === "claimed" || g.outcome === "done")
+    if (!settled) break
+    const more = await toClaim(s, { timeoutMs: REREAD_TIMEOUT_MS })
+    if (more.unread.length) unreadAfter.push(...more.unread)
+    if (more.rate !== null) break
+    pending = more.plans
   }
-  const named = (o) => got.filter((g) => g.outcome === o).map((g) => g.name)
-  const claimed = named("claimed")
+  const claimed = got.filter((g) => g.outcome === "claimed")
+  // what the claim was worth and when it runs: the plan's grant from the
+  // preview (grantText) and the claim's own data.plan.starts_at/ends_at
+  // (planTime), as zac_3's ClaimOutcome shows them in its result
+  const cover = (g) => [g.grant, g.startsAt ? `from ${g.startsAt}` : "", g.endsAt ? `to ${g.endsAt}` : ""].filter(Boolean).join("; ")
   const said = [
-    claimed.length ? `claimed ${claimed.join(", ")}` : "",
-    ...got.filter((g) => g.outcome === "captcha").map((g) => `${g.name}: claim it in the ZCode app (${g.why})`),
+    claimed.length ? `claimed ${claimed.map((g) => (cover(g) ? `${g.name} (${cover(g)})` : g.name)).join(", ")}` : "",
+    ...got.filter((g) => g.outcome === "captcha").map((g) => `${g.name}: ${g.why ?? CAPTCHA_CLAIM}`),
     ...got.filter((g) => g.outcome === "ineligible").map((g) => `${g.name}: ${g.why}`),
     ...got.filter((g) => g.outcome === "failed").map((g) => `${g.name}: ${g.why}`),
     ...unread,
+    ...unreadAfter,
   ].filter(Boolean).join("; ")
   // a plan claimed now is used by the next request, not ten minutes on
   if (claimed.length) routes.delete(s.key + "\0" + s.jwt)
@@ -673,7 +824,11 @@ async function claimDaily(s) {
   // claimed, and the unread one is named in `said`)
   if (got.some((g) => g.outcome === "failed")) return { outcome: "failed", message: said }
   if (got.some((g) => g.outcome === "captcha")) return { outcome: "captcha", message: said }
-  if (claimed.length) return { outcome: "claimed", message: said }
+  // A plan claimed now is not the day's last: ZCode hands the day's plans
+  // out as the day goes on (the weekend plan often after 19:00 Beijing), so
+  // a successful claim asks again half an hour out, as an inactive one does,
+  // and the next ask claims whatever was released since.
+  if (claimed.length) return { outcome: "claimed", message: said, until: recheck() }
   // a plan not offered now can be offered later in the day (11-04: an
   // account's GLOBAL BUILD banner showed 28 minutes after it signed in),
   // so an ineligible is read again half an hour out, as an inactive is —
@@ -681,11 +836,19 @@ async function claimDaily(s) {
   // which is the earliest ask worth making
   const ineligible = got.find((g) => g.outcome === "ineligible")
   if (ineligible) return { outcome: "ineligible", message: said, until: ineligible.until ?? recheck() }
-  return { outcome: "done", message: `already claimed: ${named("done").join(", ")}` }
+  return {
+    outcome: "done",
+    message: `already claimed: ${got
+      .filter((g) => g.outcome === "done")
+      .map((g) => (g.grant ? `${g.name} (${g.grant})` : g.name))
+      .join(", ")}`,
+  }
 }
 
 export {
   CLAIMED_ALREADY, CAPTCHA, NOT_ELIGIBLE, QUOTA_EXHAUSTED, RATE_LIMITED, RATE_LIMIT_MAX_MS,
+  CLAIM_TIMEOUT_MS, READ_TIMEOUT_MS, EVENT_TIMEOUT_MS, CLAIM_FAILURE, claimWhy,
+  planTime, PERIOD, fmtTokens, grantItems, grantText,
   UNUSUAL_ACTIVITY, UNUSUAL_ACTIVITY_CLAIM,
   rateWait, resetRateWait, holdKey, noteRateLimit, CAPTCHA_WORDS, claimNeedsCaptcha,
   CAPTCHA_CLAIM, CAPTCHA_TIMEOUT_MS, setCaptchaSolver, marketingHeaders, claimOne, TOUCH, PREVIEW, MARKETING_ACTION,

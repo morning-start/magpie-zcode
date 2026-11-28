@@ -63,6 +63,10 @@ Claude Code 的 `ToolSearch` 会以 `ToolSearchTool` 发出去（否则计划端
     `open.bigmodel.cn/api/anthropic`。
   - 账号自己没有计划时，它去找团队计划里的席位，用那个团队项目的 `zcode-team-api-key`。
   - 两者都没有，就用 ZCode 的免费 **Start Plan**（zcode.z.ai 用 ZCode 自己的会话 token 服务）。
+  - 连 Start Plan 都还没领到（`billing/balance` 里没有 active/pending 计划）也**允许登录**：
+    只保存 `jwt`、不保存 Coding Plan 的 key（`plan: "ZCode gift"`）。这样签到照常跑，
+    领到赠送计划后 `plansOf` 的 keyless 分支会把请求送到 Start Plan；若保存 key，反而会
+    发到一个必然 1113 的 Coding Plan key 上。
   - Start Plan 的 token 不能续期，过期就重新登录。
 - **ZCode: a team's GLM Coding Plan** —— 把「团队席位」单独当成一个账号（ZCode 的计划选择器里
   团队计划和个人计划是并列的两项）。
@@ -86,6 +90,23 @@ ZCode 的模型表在它自己的 provider 配置里，插件读 revision 更新
 
 ## 领取链路取证
 
+- **客户端版本按安装版发，不写死**：本机装的是 ZCode 4.0.0，而额度、领取和模型请求都按
+  `X-ZCode-App-Version` / `app_version` 判客户端。`src/zcode.mjs` 的 `appVersion()` 读
+  `<data>/.zcode/v2/runtime/provider/<platform>/<version>`，读不到就用
+  `FALLBACK_APP_VERSION = 4.0.0`，`ZCODE_APP_VERSION` 可覆盖。4.0.0 的引擎仍用 3.17.2 的
+  prompt 文本（community 0.1.74 也是这么做的，plugins#1639）。
+- **4.0.0 下 `billing/preview` 仍在用**（ZCode 的 app.asar host 用它），但账号没有可领计划时
+  回 `{"code":0,"msg":"","logid":…}` —— **没有 `data`**。这不是登录失效：用 ZCode app 自己的
+  `zcodejwttoken` 也是同一回复。`marketing/touch` 仍回 `data.deliveries`，没有 banner 就是空。
+  所以 `inactive` 是「现在没有可领计划」，不是插件请求失败；签到按 `until` 每 30 分钟再问，
+  周末计划常在 19:00 后才投放。
+- **一次签到领全部**：`claimDaily` 先领 preview + 营销 feed 里所有 plan；领到之后会**重读**
+  两个列表（最多 `MAX_CLAIM_ROUNDS = 3` 轮），把刚解锁的下一个 plan 在同一次签到里继续领，
+  已试过的 `plan_id` 不重发。遇到 3012、验证码解法失败或重读被限流就停 —— 这几种继续发只会
+  让风控/3007 更重，剩余 plan 留给下一次签到或 App。领到后返回值也带 `until`（30 分钟），
+  让当天晚些投放的福利还能被下一次签到补领；没有新 plan 时下一轮自然落到 `inactive`。
+- **奖励中心不是同一条链路**：`zcode.z.ai/{cn|en}/rewards` 用 `/api/v1/incentive/referral/...`
+  和网页会话 token；手工领取 plan 走 `billing/preview` + `billing/claim`（仍要阿里云验证码）。
 - `billing/preview` **不是**公开接口：不带账号 `Authorization` 就是 HTTP 401
   （2026-11-13 实测，五个账号全挂在「the plan list: Unauthorized」）。
 - 领取被阿里云验证码守着：没有 `X-Aliyun-Captcha-Verify-Param` 回 3007。参数由
@@ -95,17 +116,40 @@ ZCode 的模型表在它自己的 provider 配置里，插件读 revision 更新
   不存在的 plan id 回 `1001 target not found` —— 说明参数被服务端接受；不带参数回 429。
 - ZCode 的事件上报（`/api/v1/event/report`）字段是 `element_name` / `event_id` / `user_id` /
   `screen_resolution` / `device_os_*` / `marketing_params`；发 `event` + `platform` 服务端
-  虽然回 200，但不计数，preview 会一直回空 plans。
+  虽然回 200，但不计数，preview 会一直回空 plans。上报失败不改变 outcome（既有契约：只降级），
+  但两个列表都没 plan 时，inactive 的文案要带出「上报没送到」，不能只剩「今天没有可领」。
+- 领取链路的每个请求（`client/configs`、`event/report`、`billing/preview`、
+  `marketing/touch`、`billing/claim`、`marketing/touch/action`）都带 ZCode 客户端的那套
+  指纹头 —— Referer / `X-Title: Z Code@electron` / app_version / platform / release channel /
+  语言 / 时区 / OS / `X-Device-Mid`，再加每请求一个新的 `x-request-id`。定义在
+  `src/client-headers.mjs`，与 zac_3 的 `zai_headers_with_version` 对齐。
+- **`X-Client-Timezone` 发 `unknown`**：官方 JSON 请求头就是这个值
+  （`buildZCodeSourceHeadersFromContext` 的缺省值；2026-11-28 十头对照里九个逐字一致，
+  只有这一项我们曾发 `Asia/Shanghai`）。事件体 `client_timezone` 仍发真实时区，
+  模型请求（`src/start.mjs` 的 `startHeaders`）也仍发真实时区 —— 别把这三处混成一个值。
+- 每个请求都有超时（claim 25 秒、列表 15 秒、事件与回执 10 秒）：没有超时的 fetch 会把一次
+  签到挂到宿主自己的超时为止，用户看到的是一整天的「签到中」。
+- claim 的错误码有稳定文案（1001 计划不存在 / 1002 活动结束或暂不可领 / 1004 不符合条件 /
+  1005 今日名额用完 / 3001 参数错 / 3007 验证码 / 401 要重登），1005 的
+  `data.plan.ends_at` 作为最早的下次询问时间；上游的 `msg` 有内容时缀在后面。
+- 领取成功的 `message` 带出「领到了什么」：plan 名、preview 的 `entitlements` 里的
+  token 额度（如 `GLM-5.3, 500M tokens, one-time`）和 claim 返回的
+  `data.plan.starts_at` / `ends_at`；失败与验证码也返回具体原因。magpie 的 `credit`
+  是积分语义，ZCode 发的是 token，所以额度只进 `message`，不塞 `credit` 冒充积分。
 - 服务端按 `device_mid` + 日期去重：多账号共用一个 `X-Device-Mid` 会互相顶掉，所以每个
   账号一个（只有 key 的账号用 key 派生稳定 UUID）。
 
 ## 验证码浏览器
 
-`src/captcha.mjs` 用受控 Chromium 跑无感验证，三条边界写错会静默失败：
+`src/captcha.mjs` 用受控 Chromium 跑安全验证，两轮，三条边界写错会静默失败：
 
-- **真窗口、屏幕外**，不是 headless —— 无感验证看浏览器指纹，纯 headless 更容易被要求人工；
+- **第一轮无感：真窗口、屏幕外**，不是 headless —— 无感验证看浏览器指纹，纯 headless 更容易被要求人工；
   需要 headless 时显式 `MAGPIE_ZCODE_CAPTCHA_HEADLESS=1`。
-- **只跑无感**，8 秒没通过就失败 —— 签到是后台跑的，没有人会来点「点击完成验证」。
+- **第二轮人工**：无感明确说「要人来点」（`interactive` / `no-traceless`）时，把窗口开到屏幕上，
+  页面直接 `showCaptcha()` 打开阿里云的弹窗。签到**不等人**（magpie 给插件宿主的期限比人短，
+  07:29 那批全体超时就是这么来的）：解法等 `HUMAN_WAIT_MS`（20 秒）就把还挂着的 promise
+  交给调用方，签到先回「窗口开着，点完就领」，人点完后**后台**把领取发出去
+  （`src/claim.mjs` 的 `backgroundClaim`）。`MAGPIE_ZCODE_CAPTCHA_VISIBLE=0` 不要这个弹窗。
 - **全局串行** + 清理：Chrome 启动器会 re-exec，只按 spawn 的 pid 杀会漏（实测 5 个临时
   profile 残留、Chrome 还挂着）；按 pid + 命令行里的 profile 路径双杀，`rmSync` 带重试，
   下次解法开始前再扫掉两小时前的残留。
@@ -126,6 +170,7 @@ ZCode 的模型表在它自己的 provider 配置里，插件读 revision 更新
 | [`src/gift.mjs`](../src/gift.mjs) | 赠送额度（Start Plan）余额读取与 bucket 归属 |
 | [`src/allowance.mjs`](../src/allowance.mjs) | 额度卡片：Coding 窗口、团队席位、Start Plan、重置次数 |
 | [`src/claim.mjs`](../src/claim.mjs) | 每日领取（`auth.checkin`）、限流挂起 |
+| [`src/client-headers.mjs`](../src/client-headers.mjs) | zcode.z.ai 的客户端指纹头（领取链路共用） |
 | [`src/captcha.mjs`](../src/captcha.mjs) | 领取的安全验证：受控浏览器跑阿里云无感验证，拿 `captchaVerifyParam` |
 | [`src/catalog.mjs`](../src/catalog.mjs) | ZCode provider 配置 → 模型条目（`provider.models`） |
 | [`src/start.mjs`](../src/start.mjs) | Start Plan 请求整形（头、`dress`、`queryOf`、ToolSearch 改名） |
