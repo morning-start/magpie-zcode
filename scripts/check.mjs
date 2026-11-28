@@ -24,7 +24,7 @@ const TEMPLATE_MODE = ARGS.includes("--template")
 const ROOT = resolve(ARGS.find((arg) => !arg.startsWith("--")) ?? ".")
 const results = []
 
-/** 脚手架自己的 npm 包名；派生插件用 create.mjs 生成自己的 publish:npm。 */
+/** 脚手架自己的 npm 包名；派生插件的 npm 名写在 scripts/publish-npm.mjs 的 PUBLISH_AS。 */
 const SCAFFOLD_PACKAGE = "magpie-plugin-scaffold"
 /** 模板占位符：派生项目不改就会在 check 里红。 */
 const PLACEHOLDER_PACKAGE_NAME = "unnamed-plugin"
@@ -158,7 +158,7 @@ if (pkg) {
     warn(false,
          "无法确定 npm 包名",
          "没有 publish:npm，也没有填好的 registry-entry.json",
-         "加 scripts/publish-npm.mjs（PUBLISH_AS = npm 包名），或让 create.mjs 生成")
+         "加 scripts/publish-npm.mjs（PUBLISH_AS = npm 包名）")
   }
 
   ok(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(pkg.version ?? ""),
@@ -388,7 +388,7 @@ for (const target of ["index.mjs", "src", "README.md", "docs", "tests", "tools",
 //
 // 这两种写法都不会抛异常、magpie 也不报错，只是卡片悄悄变成「剩余额度未知」，
 // 或者算出一个假占比。实测踩过（magpie-magicrew-auth 0.3.18，三条账号全中）。
-// 判据与论证见 HOOKS.md 第三节「三条写错不报错的窗口规矩」。
+// 判据与论证见 docs/internals.md 的「额度卡片」与「magpie 契约要点」。
 
 const ISO_LIKE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/
 const ISO_STRICT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
@@ -463,7 +463,7 @@ if (existsSync(entryJson) && pkg?.name) {
     } else {
       ok(entry.package === npmName,
          "registry 条目的 package 与 npm 包名一致",
-         "不一致会让市场认错包（UPDATING.md「包名与卡片标题不同怎么办」）",
+         "不一致会让市场认错包（显示名写 package.json.magpie.name）",
          `条目写 ${entry.package}，npm 包名是 ${npmName}`)
     }
     ok(typeof entry.name === "string" && entry.name.length > 0,
@@ -501,21 +501,21 @@ if (existsSync(entryJson) && pkg?.name) {
 }
 
 {
-  // 错误码规范（ERROR-CODES.md §4）：只查**形态** —— 每个错误出口都要带 status + code、
-  // code 在词表内、404 不越界到「端点不存在」。语义（message 有没有信息量、分类对不对）
-  // 查不出，留给 CHECKLIST A 表第 17/18 条。
+  // 错误码规范（AGENTS.md 坑表最后一条 + scripts/check-error-codes.mjs 的词表）：
+  // 只查**形态** —— 每个错误出口都要带 status + code、code 在词表内、404 不越界到
+  // 「端点不存在」。语义（message 有没有信息量、分类对不对）查不出，留给人工评审。
   // 为什么值得单独一条断言：404 用错的代价不是「显示难看」，是宿主把这个模型搁置掉；
   // 超时落到 502 的代价是宿主既不换号也不退避，用户干等一个永远好不了的错误。
   const rows = scanErrorCodes(ROOT)
   const bad = rows.filter((r) => !r.ok)
   ok(bad.length === 0,
-     "错误出口都带 status + code，且 code 在 ERROR-CODES 词表内",
+     "错误出口都带 status + code，且 code 在词表内",
      bad.length ? bad.map((r) => `${r.file}:${r.line} ${r.rule} ${r.message}`).join("；") : "",
-     "ERROR-CODES.md §4（R1-R9）· §6 有最小实现模板")
+     "scripts/check-error-codes.mjs 的 CODE_LIST")
 }
 
 {
-  // 出站 User-Agent（README「3. User-Agent 常常是硬校验」+ AGENTS 坑表第 38 条）。
+  // 出站 User-Agent（AGENTS.md 的约定 2）。
   // 为什么值得一条断言：上游网关按 `<product>/<version>` 认「第三方客户端」，回
   // `403 TM.00000001`，文案却是「网络繁忙」—— 用户会去重试、去换号，都修不好；
   // 而宿主给插件的请求带 `magpie/<version>`，插件不显式设 UA 就把它透传上去。
@@ -525,11 +525,11 @@ if (existsSync(entryJson) && pkg?.name) {
   ok(bad.length === 0,
      "出站请求的 User-Agent 是官方客户端 UA（不是自产品名 / 运行时默认 / 截断 Mozilla）",
      bad.length ? bad.map((r) => `${r.file}:${r.line} ${r.value} —— ${r.message}`).join("；") : "",
-     "README「3. User-Agent 常常是硬校验」· 单独跑：node scripts/check-ua.mjs")
+     "AGENTS.md 的约定 2 · 单独跑：node scripts/check-ua.mjs")
   warn(silent.length === 0,
        "每个打上游的文件都显式带了 User-Agent（不显式 = 透传 magpie/<version>）",
        silent.length ? silent.map((r) => r.file).join("；") : "",
-       "在该请求的 headers 里带官方客户端 UA；静态拼不出来的，CHECKLIST A 表人工确认")
+       "在该请求的 headers 里带官方客户端 UA；静态拼不出来的，人工确认")
 }
 
 // ── 输出 ──────────────────────────────────────────────────────────────
@@ -549,7 +549,7 @@ console.log(`\n  通过 ${passes.length} · 警告 ${warns.length} · 失败 ${f
 
 // 这个脚本只能查「能查的那部分」。剩下两件事它看不见，但漏了照样出事 ——
 // 而且通常不报错。把出口指过去，别让「脚本绿了」被当成「能发布了」。
-console.log(`  它还看不到的（${"CHECKLIST.md"}）：`)
-console.log(`    交付前 —— A 表：钩子语义、上下文窗口实测、模型错误码用了 404 还是 401`)
-console.log(`    发版前 —— B 表：只推功能分支，PR 全绿合并后才发布；直接推 main 会把坏包分发给用户\n`)
+console.log(`  它还看不到的（人工评审）：`)
+console.log(`    交付前 —— 钩子语义、上下文窗口实测、模型错误码用了 404 还是 401（见 AGENTS.md）`)
+console.log(`    发版前 —— 只推功能分支，PR 全绿合并后才发布；直接推 main 会把坏包分发给用户\n`)
 process.exit(fails.length ? 1 : 0)

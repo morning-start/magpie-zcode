@@ -58,7 +58,7 @@ const IMAGE_LIKE = /(^|[-_/])(image|imagen|imagine|dall-e|flux|seedream|cogview|
  *            `{ text: false, image: true }`、`capabilities.input` 照实写
  *   只想干净 → 保持 `false`（默认）
  *
- * 三个判据、以及为什么 `gemini-*-image` 不算，见 HOOKS.md「十一之三」。
+ * 三个判据、以及为什么 `gemini-*-image` 不算，见 docs/internals.md 的「magpie 契约要点」。
  */
 const LIST_IMAGE_MODELS = false
 
@@ -80,7 +80,7 @@ export function isUsable(m) {
 /**
  * 价格三分支 —— **`free` 不能从 `rate` 反推**。这是全模板最容易错的一处。
  *
- * 实测（HOOKS.md 十一之二）：`rate === 0` 的 51 条里，只有 13 条真免费，
+ * 实测（docs/internals.md 的「magpie 契约要点」）：`rate === 0` 的 51 条里，只有 13 条真免费，
  * 另外 38 条是「套餐内不按次计费」—— 照样吃套餐额度。标成 free 会让
  * Free first 一直派到它们身上。
  *

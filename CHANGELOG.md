@@ -1,10 +1,25 @@
 # 更新记录
 
 > 每个版本一节，**一条一行**，说用户能感知的变化。
-> 格式与规矩见 [UPDATING.md](./UPDATING.md)。
+> 格式与规矩见 [MAINTENANCE.md](./MAINTENANCE.md)。
 >
 > 本仓库派生自 [magpie 插件脚手架](https://github.com/MYCF711/magpie-plugin-scaffold)（模板历史停在 0.3.12），
 > 插件自己的版本从 0.1.0 起算。
+
+## 0.2.2 — 2026-11-28
+
+**文档收口：从 19 份收到 7 份，删掉脚手架时代的说明书**
+
+- 只保留：README（用户）、[docs/internals.md](./docs/internals.md)（实现与契约）、
+  [MAINTENANCE.md](./MAINTENANCE.md)（台账与发布）、[AGENTS.md](./AGENTS.md)（改代码入口）、
+  CHANGELOG、SECURITY、NOTICE
+- 删掉 HOOKS / UPDATING / CHECKLIST / ERROR-CODES / SCORING / GUIDE / README-TEMPLATE /
+  MULTI-PROVIDER / RECYCLING / OFFICIAL-SOURCES / CONTRIBUTING 与 `examples/split`
+- 有用的内容并进两份：错误码与额度窗口规则 → `docs/internals.md` 的「magpie 契约要点」；
+  发布步骤 → `MAINTENANCE.md`
+- 删掉只为旧文档服务的脚本（create / score / check-magpie-stable / contract-diff），
+  npm 包面同步收窄；README 的「指定版本安装」改成已推的 tag
+- 行为无变化；npm 仍未发布（等仓库配 `NPM_TOKEN`）
 
 ## 0.2.1 — 2026-11-28
 

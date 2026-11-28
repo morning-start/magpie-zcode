@@ -23,8 +23,7 @@ jobs:
           node-version: 22
 
       - name: 供应商插件规定
-        # 派生仓库只走严格模式：--template 只属于脚手架自身（create.mjs 会删掉
-        # check:template，这里也显式不认它 —— 否则占位符会被 CI 放行）。
+        # 本仓库只走严格模式：占位符（未命名 / xxx / 模板默认端点）一律当失败。
         run: node scripts/check.mjs
 
       - name: 语义测试

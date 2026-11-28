@@ -175,7 +175,7 @@ if (changelog) {
        "每个 tag 都有 CHANGELOG 节",
        `${noSection.length} 个 tag 在 CHANGELOG 里找不到对应章节：${noSection.join(" / ")}\n` +
        `  release.yml 用 awk 从 CHANGELOG 抽 Release 正文，抽不到会直接 exit 1`,
-       "补章节，或在 UPDATING.md 里写明这些版本是「无正文的补发 tag」")
+       "补章节，或在 MAINTENANCE.md 里写明这些版本是「无正文的补发 tag」")
 }
 
 // ── 输出 ──────────────────────────────────────────────────────────────

@@ -8,7 +8,6 @@ name: Scorecard supply-chain security
 #
 # 已经在第一步加了 repository 守卫：派生仓库里它直接 skipped，不红。
 # 派生的插件作者也可以直接删掉本文件 —— 它本来就不该跟着走。
-# 如果本仓库的 scripts/create.mjs 有 SKIP_FILES 列表，把这一条也加进去。
 #
 # 为什么要有它：OpenSSF Scorecard 是公开给仓库打分的第三方工具（pnpm 6.9 / 10）。
 # 不加这个 workflow，你的仓库**永远不会被扫描**（api.securityscorecards.dev 查不到），
