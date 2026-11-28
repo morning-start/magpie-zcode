@@ -11,7 +11,7 @@
 |---|---|
 | `index.mjs` | **只做钩子装配**（config / auth.methods / auth.loader / auth.usage / auth.checkin / provider.models / chat.headers）；实现全在 `src/` |
 | `src/` | 46 个模块：ZCode 域（登录、选路、额度、领取、验证码、请求整形…）+ 模板通用层（`quota` / `store` / `openai-sse` 等，多数本插件未引用，属待清理项，别往里加新依赖） |
-| `tests/` | 46 个文件 / 576 条，`node --test` 全过才算数 |
+| `tests/` | 46 个文件 / 577 条，`node --test` 全过才算数 |
 | `scripts/` | 交付门（check / check-docs / check-error-codes / check-ua / check-maintenance）、发布（release / publish-npm）、脱敏（privacy-scan）、本地钩子（install-hooks） |
 | `registry-entry.json` | magpie 市场卡片；插件对 magpie 的目录**只有读的份**，别去改缓存文件 |
 | `docs/internals.md` | 协议怎么反出来的、为什么这么写；改行为前先读对应一节 |
@@ -31,6 +31,7 @@
 | 额度条永远 100%，或这个号在路由里「剩余额度未知」 | `usage.used` 必填且是有限数字；`aside: true` 的窗口**不参与路由**，全部窗口都 aside 等于把号从路由里摘掉（`src/quota.mjs` 会抛） |
 | 卡片上额度正常、路由页却排最后 | 时间字段必须转 ISO（`resetsAt` / `runsOutAt` / `until`）；厂商原样时间解析失败会让整条窗口被丢掉 |
 | 某一个模型报错，整个账号（甚至所有账号）被停用 | 模型级错误回 **403 / 404**，不是 401 —— 401 可重试会 failover 到每个账号并标登录失效 |
+| 账号早就登录过期，界面却一直显示「已登录」，每次请求都失败 | 登录失效必须标 `signIn: "expired"`（usage / models）或 `X-Magpie-Sign-In: expired`（请求回 401），**不要抛普通 Error**；只有模型不可用用 403/404 |
 | 免费模型被反复派发 / 收费模型被标成免费 | `free` 只认厂商自己的声明；`rate: 0` 的意思是「没给倍率」，不是免费 |
 | 流式输出卡住或只出第一段 | 不要在插件里读流，把 `Response` 原样交回（`src/answer.mjs` 的 `kept`） |
 | 点登录转圈很久，或模型列表整个卡住 | `authorize()` 立刻返回；网络请求一律在 `auth.loader` 里做 |
@@ -49,7 +50,7 @@
 ## 三、命令
 
 ```bash
-node --test                       # 语义：576 条，必须全过
+node --test                       # 语义：577 条，必须全过
 node scripts/check.mjs            # 形态：身份、图标、错误码、UA、registry 条目（0 = 合规）
 node scripts/check-docs.mjs       # 文档时新性：版本号、台账数字、标题条数、断链
 node scripts/check-error-codes.mjs .

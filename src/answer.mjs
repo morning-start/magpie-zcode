@@ -43,4 +43,15 @@ function kept(res, text) {
   return new Response(text !== undefined ? text : res.body, { status: res.status, statusText: res.statusText, headers: h })
 }
 
-export { kept, spentUp, spentSaid }
+// signInLost is a request that cannot be sent because the account's ZCode
+// sign-in is gone (its Start Plan token past exp, or no key at all): a 401
+// with X-Magpie-Sign-In: expired, so magpie marks the account and the user
+// is told to sign in again. Throwing instead would be read as a transport
+// error, and the account would stay "signed in" with every request failing.
+function signInLost(message) {
+  const h = new Headers({ "content-type": "application/json" })
+  h.set("X-Magpie-Sign-In", "expired")
+  return new Response(JSON.stringify({ type: "error", error: { type: "permission_error", message } }), { status: 401, statusText: "Unauthorized", headers: h })
+}
+
+export { kept, spentUp, spentSaid, signInLost }

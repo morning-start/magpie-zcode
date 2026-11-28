@@ -19,7 +19,7 @@
 //
 // ⚠ 入口文件只导出插件函数和 _internal（测试用）—— 别的导出会被当成插件调用。
 
-import { PROVIDER, PROVIDER_NAME, FREE_FIRST, ICON, APP_VERSION, FALLBACK_APP_VERSION, MODELS, START_MODELS, START_BASE, ZAI_BASE, SITES, siteOf, isTeam, keyDevice } from "./src/zcode.mjs"
+import { PROVIDER, PROVIDER_NAME, FREE_FIRST, ICON, APP_VERSION, FALLBACK_APP_VERSION, MODELS, START_MODELS, START_BASE, ZAI_BASE, SITES, siteOf, isTeam, keyDevice, jwtExpired, EXPIRED } from "./src/zcode.mjs"
 import { entry, model, modelsOf, planID, zcodeConfig, config, clientConfigs, resetClientConfigs } from "./src/catalog.mjs"
 import { stateOf } from "./src/session.mjs"
 import { located, ownSignIn } from "./src/own.mjs"
@@ -66,6 +66,10 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
     label: `ZCode: ${SITES[site].name}${site === "bigmodel" ? " (智谱)" : ""} GLM Coding Plan`,
     authorize: () => authorize(site, log),
   })
+  // a sign-in ZCode no longer holds: the hook must say "expired" (not throw a
+  // plain error), or magpie keeps a dead account signed in
+  const expired = (message) => Object.assign(new Error(message), { signIn: "expired" })
+  const looksExpired = (e) => /expired|sign in|signed out|no key/i.test(String(e?.message ?? ""))
   return {
     // the agent's session, which magpie tells the plugins here and not
     // in the request, goes on as x-session-id (sessionOf)
@@ -94,8 +98,20 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
         // first, as a request does, or plansOf takes the keyless sign-in
         // for a Start Plan one and lists that plan's models (#439). A key
         // that can't be read throws, and magpie keeps the list it had.
-        const s = await located(stateOf(auth))
-        if (!s) return provider.models
+        const s = await (async () => {
+          try {
+            return await located(stateOf(auth))
+          } catch (e) {
+            // ZCode's own sign-in moved to another account / was signed out:
+            // this account's session is gone, not a list to keep
+            if (looksExpired(e)) throw expired(e?.message ?? String(e))
+            throw e
+          }
+        })()
+        if (!s) return provider?.models ?? {}
+        // a gift-only sign-in's token cannot be renewed: past exp the account
+        // is signed out, and no request of it could be answered
+        if (!s.key && jwtExpired(s.jwt)) throw expired(EXPIRED)
         const { start, gift: known } = await plansOf(s).catch(() => ({ start: false, gift: null }))
         const gift = start ? await startPlan(s.jwt, s.device).catch(() => null) : known
         const base = start ? START_BASE : s.base
@@ -180,10 +196,12 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
         const auth = await getAuth()
         const s = stateOf(auth)
         if (!s) return { error: "not signed in", signIn: "kept" }
+        // the Start Plan token has no renewal: past exp only a new sign-in helps
+        if (!s.key && jwtExpired(s.jwt)) return { error: EXPIRED, signIn: "expired" }
         try {
           await located(s)
         } catch (e) {
-          return { error: e.message, signIn: "kept" }
+          return { error: e.message, signIn: looksExpired(e) ? "expired" : "kept" }
         }
         // every card starts from the plan the sign-in saved, as magpie's
         // built-in did: a reply without a level, a team detail that
@@ -194,7 +212,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
           // MCP reads as a footnote: its window goes last on the card
           if (Array.isArray(out.windows) && out.windows.some((w) => w.name === "MCP · Month"))
             out.windows = [...out.windows.filter((w) => w.name !== "MCP · Month"), ...out.windows.filter((w) => w.name === "MCP · Month")]
-          out.signIn = "kept"
+          out.signIn ??= "kept"
           return out
         }
         try {
@@ -230,7 +248,9 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
           }
           return card
         } catch (e) {
-          return saved({ error: e?.message ?? String(e) })
+          // a 401 from the account's own reads is the session, not the card:
+          // say so, so magpie asks for a new sign-in instead of keeping it
+          return saved({ error: e?.message ?? String(e), ...(e?.status === 401 ? { signIn: "expired" } : {}) })
         }
       },
       // the daily claim of ZCode's gift plans (#503): magpie runs it once a
